@@ -18,6 +18,27 @@ const RUNS_AT_START: i32 = 10;
 /// The area a new contour starts out matching: none can.
 const NO_MATCH_AREA: f32 = 1.0e12;
 
+/// The four words a contour start reads as the incoming and outgoing directions it
+/// bisects (in-x, in-y, out-x, out-y) when no run ends at its point: the reference never
+/// sets them then, so they hold what the last contour start, or the contour steps taken
+/// since at the same depth, left in that stack storage. Two other writers reach that
+/// storage in the reference and are not followed here: an arc's sweep measured while a
+/// rebuilt shape is sized (shapes reach the merge flattened, so none is measured) and
+/// a store page read or written while points are added.
+#[derive(Clone, Copy, Default, Debug)]
+pub(crate) struct Leftover(pub(crate) [u32; 4]);
+
+/// What one contour step leaves in the words of [`Leftover`]: the point count of the
+/// most counterclockwise run starting at the point (in-x, when one was taken), the point
+/// count of the run ending there (out-y; zero when none) and the x of the last direction
+/// measured (out-x, when any was).
+#[derive(Clone, Copy, Default)]
+struct StepLeftover {
+    most_n: Option<i32>,
+    end_n: i32,
+    last_ux: Option<f32>,
+}
+
 /// The place (from 1) where `v` would go in the `n` ascending values at `list`: one past
 /// the last not above it.
 pub(crate) fn sorted_place(e: &Engine, v: f32, list: Ptr, n: i32) -> i32 {
@@ -372,6 +393,29 @@ impl Engine {
         py: Ptr,
         area: Ptr,
     ) -> bool {
+        self.contour_step(
+            xs, ys, kinds, starts, ends, count, chosen, dx, dy, px, py, area,
+        )
+        .0
+    }
+
+    /// [`Self::next_contour`], with what it leaves in the words of [`Leftover`].
+    #[allow(clippy::too_many_arguments)]
+    fn contour_step(
+        &mut self,
+        xs: Ptr,
+        ys: Ptr,
+        kinds: Ptr,
+        starts: Ptr,
+        ends: Ptr,
+        count: Ptr,
+        chosen: Ptr,
+        dx: Ptr,
+        dy: Ptr,
+        px: Ptr,
+        py: Ptr,
+        area: Ptr,
+    ) -> (bool, StepLeftover) {
         let tol = self.f(CONSTS + 0x24);
         let mark = self.mark();
         // First point and point count of the least and most counterclockwise runs
@@ -396,13 +440,14 @@ impl Engine {
                 k,
                 tol,
             );
-            dot_cross(e.f(dx), e.f(dy), ux, uy, 0)
+            (dot_cross(e.f(dx), e.f(dy), ux, uy, 0), ux)
         };
         let at_point = |e: &Self, i: i32| {
             let at = i as Ptr - 1;
             equal_within(e.f(xs + 4 * at), e.f(px), tol)
                 && equal_within(e.f(ys + 4 * at), e.f(py), tol)
         };
+        let mut left = StepLeftover::default();
         let n = self.i(count);
         for i in 1..=n {
             let s = i32::from(self.h(starts + 2 * (i as Ptr - 1)));
@@ -415,7 +460,8 @@ impl Engine {
             self.set_i(cur_n, len);
             if at_point(self, s) {
                 let k = i32::from(self.h(kinds + 2 * s as Ptr));
-                let cur = heading(self, s, s + 1, k);
+                let (cur, ux) = heading(self, s, s + 1, k);
+                left.last_ux = Some(ux);
                 if no_least
                     || self.steps_past(
                         least.0, least.1, cur.0, cur.1, xs, ys, least_s, least_n, cur_s, cur_n,
@@ -435,6 +481,7 @@ impl Engine {
                     self.set_i(most_n, len);
                     most = cur;
                     most_at = i;
+                    left.most_n = Some(len);
                 }
                 no_least = false;
                 no_most = false;
@@ -442,10 +489,12 @@ impl Engine {
             }
             if at_point(self, e) {
                 let k = i32::from(self.h(kinds + 2 * (e as Ptr - 2)).wrapping_neg());
-                let cur = heading(self, e, e - 1, k);
+                let (cur, ux) = heading(self, e, e - 1, k);
+                left.last_ux = Some(ux);
                 if no_end || turns_past(end.0, end.1, cur.0, cur.1) {
                     end = cur;
                     end_n = len;
+                    left.end_n = len;
                     end_s = s;
                 }
                 no_end = false;
@@ -453,7 +502,7 @@ impl Engine {
         }
         self.release(mark);
         if no_start {
-            return false;
+            return (false, left);
         }
         let pick = if no_end {
             least_at
@@ -500,7 +549,7 @@ impl Engine {
         let first = Ptr::from((s as i16).wrapping_sub(1));
         let v = self.run_area(xs + 4 * first, ys + 4 * first, kinds + 2 * first, e - s + 1);
         self.set_f(area, v);
-        true
+        (true, left)
     }
 
     /// Starts a contour at the lowest leftmost first point of the untaken runs (see
@@ -612,6 +661,14 @@ impl Engine {
         if none {
             return false;
         }
+        if first {
+            let [a, b, c, d] = self.contour_leftover.0.map(f32::from_bits);
+            best_in = (a, b);
+            best_out = (c, d);
+        } else {
+            let v = [best_in.0, best_in.1, best_out.0, best_out.1];
+            self.contour_leftover = Leftover(v.map(f32::to_bits));
+        }
         let (bx, by) = bisector(best_in.0, best_in.1, best_out.0, best_out.1, tol);
         self.set_f(dx, bx);
         self.set_f(dy, by);
@@ -689,9 +746,18 @@ impl Engine {
             {
                 return;
             }
-            if !self.next_contour(
+            let (taken, left) = self.contour_step(
                 xs, ys, kinds, starts, ends, count, chosen, dx, dy, cx, cy, area,
-            ) {
+            );
+            let words = &mut self.contour_leftover.0;
+            if let Some(n) = left.most_n {
+                words[0] = n as u32;
+            }
+            if let Some(x) = left.last_ux {
+                words[2] = x.to_bits();
+            }
+            words[3] = left.end_n as u32;
+            if !taken {
                 return;
             }
             let old = self.i(n);
