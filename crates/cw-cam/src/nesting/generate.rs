@@ -174,6 +174,19 @@ impl NestingAsset {
         Ok(added)
     }
 
+    /// The number of parts the study nests: each nested component's quantity times the job
+    /// quantity (at least one); a component whose quantity is invalid counts none.
+    #[must_use]
+    pub fn parts_to_nest(&self, study: &StudyRecord) -> i64 {
+        study
+            .components
+            .iter()
+            .filter(|c| !study.ignored_shapes.contains(&c.url))
+            .filter_map(|c| quantity(study, c, self.source(&c.url)?).ok())
+            .map(i64::from)
+            .sum()
+    }
+
     /// Generate all materials of a study.
     pub fn generate_study(&mut self, study: usize) -> NestGenerateFuture {
         self.generate_request(study, None)
@@ -727,6 +740,10 @@ mod tests {
         });
         let result = a.generate_study(0).result(&a).unwrap();
         assert_eq!(result.nests[1].label, "Nest.3");
+        assert_eq!(a.parts_to_nest(&a.studies[0]), 4);
+        a.studies[0].ignored_shapes.push("q".into());
+        assert_eq!(a.parts_to_nest(&a.studies[0]), 2);
+        a.studies[0].ignored_shapes.clear();
         // an ignored shape is not nested, even in a nested material
         a.studies[0].nests.truncate(1);
         a.sources[1].material_id = "m".into();
