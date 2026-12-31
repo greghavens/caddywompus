@@ -279,7 +279,9 @@ fn convert(sheet: &ResultSheet, units: i32, layer_map: &[(i32, String)]) -> Resu
     let at = |(x, y): (f64, f64)| [x, y, 0.0];
     let mut segments = Vec::new();
     if let Ok(shapes) = serde_json::from_str::<Vec<Vec<NestSegment>>>(&sheet.result_file) {
-        for g in shapes.into_iter().flatten() {
+        // the sheet itself, then its parts
+        let marks = sheet.marks.iter().cloned();
+        for g in marks.chain(shapes.into_iter().flatten()) {
             let (start, end, kind, layer, pen) = match g {
                 NestSegment::Line {
                     start,
