@@ -104,15 +104,11 @@ fn angle_between(a: Vector3, b: Vector3) -> f64 {
     (a.dot(b) / (la * lb)).clamp(-1.0, 1.0).acos()
 }
 
-/// The body's largest planar face per the module rule, with the transform of the occurrence it
-/// is seen through applied to face normals (`to_world`, identity for none). `z_up` is the
-/// scene's orientation. `None` when the body has no planar face.
+/// The body's largest planar face per the module rule, its normals read from the body's own
+/// faces (an occurrence's transform does not enter). `z_up` is the scene's orientation.
+/// `None` when the body has no planar face.
 #[must_use]
-pub fn largest_area_planar_face(
-    body: &BRepBody,
-    to_world: impl Fn(Vector3) -> Vector3,
-    z_up: bool,
-) -> Option<FaceId> {
+pub fn largest_area_planar_face(body: &BRepBody, z_up: bool) -> Option<FaceId> {
     let reference = Vector3::new(1.0, if z_up { -1.0 } else { 1.0 }, 1.0);
     let (mut best_outer, mut best_area, mut best_angle) = (0.0, 0.0, 0.0);
     let mut best = None;
@@ -123,7 +119,7 @@ pub fn largest_area_planar_face(
         let Some((area, outer)) = face_areas(body, face, n) else {
             continue;
         };
-        let angle = angle_between(to_world(n), reference);
+        let angle = angle_between(n, reference);
         let ahead = if (best_outer - outer).abs() >= AREA_TIE {
             outer > best_outer
         } else if (area - best_area).abs() >= AREA_TIE {
@@ -159,13 +155,10 @@ mod tests {
     #[test]
     fn the_largest_face_wins_and_the_angle_breaks_a_tie() {
         let body = block(10.0, 4.0, 1.0);
-        let pick = |z_up| largest_area_planar_face(&body, |v| v, z_up).expect("a face");
+        let pick = |z_up| largest_area_planar_face(&body, z_up).expect("a face");
         // Top and bottom tie on both areas; the normal further from (1, ±1, 1) wins, −Z.
         assert_eq!(normal(&body, pick(false)).z, -1.0);
         assert_eq!(normal(&body, pick(true)).z, -1.0);
-        // Seen through a transform that turns Z into −Z, the other face wins.
-        let flipped = largest_area_planar_face(&body, |v| -v, false).expect("a face");
-        assert_eq!(normal(&body, flipped).z, 1.0);
     }
 
     #[test]
@@ -182,7 +175,7 @@ mod tests {
         TemporaryBRepManager::get()
             .boolean_operation(Some(&mut plate), Some(&hole), 0)
             .expect("the cut succeeds");
-        let face = largest_area_planar_face(&plate, |v| v, false).expect("a face");
+        let face = largest_area_planar_face(&plate, false).expect("a face");
         let n = normal(&plate, face);
         assert_eq!(n.z.abs(), 1.0);
         let (area, outer) = face_areas(&plate, face, n).expect("areas");
@@ -197,7 +190,7 @@ mod tests {
             .create_cylinder_or_cone(Point3::ORIGIN, 1.0, Point3::new(0.0, 0.0, 2.0), 0.0)
             .expect("the cone builds");
         // A cone has one planar face, its base.
-        let face = largest_area_planar_face(&rod, |v| v, false).expect("the base");
+        let face = largest_area_planar_face(&rod, false).expect("the base");
         assert_eq!(normal(&rod, face).z, -1.0);
     }
 }
