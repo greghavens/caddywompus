@@ -986,6 +986,9 @@ pub fn dev_call(
             };
             e.merge_groups(store(0), store(13), store(26), a(39), a(40), a(41));
         }
+        "grow_to" => e.grow_to(a(0), a(1), a(2)),
+        "grow_by_arc" => e.grow_by_arc(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
+        "outline_box" => e.outline_box(a(0), a(1), a(2), a(3), a(4)),
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
