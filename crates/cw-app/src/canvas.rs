@@ -1705,7 +1705,9 @@ impl Shell {
         let Some(doc_id) = self.app.documents.active_id() else {
             return;
         };
-        let Some(doc) = self.app.documents.get(doc_id) else {
+        let views = self.named_view_names();
+        let flat = self.flat_browser_lines();
+        let Some(doc) = self.app.documents.get_mut(doc_id) else {
             return;
         };
         let units = doc.design().unit_context().length.to_string();
@@ -1714,15 +1716,20 @@ impl Shell {
         } else {
             "(Unsaved)".to_owned()
         };
-        let views = self.named_view_names();
-        let tree = browser::build(
-            doc.design(),
-            &name,
-            &units,
-            &views,
-            self.flat_browser_lines(),
-        );
+        let tree = if doc.workspace == crate::manufacturing::WORKSPACE {
+            crate::manufacturing::browser_tree(doc, &name, &units, &views)
+        } else {
+            Ok(browser::build(doc.design(), &name, &units, &views, flat))
+        };
+        let tree = match tree {
+            Ok(tree) => tree,
+            Err(reason) => {
+                self.status = reason;
+                return;
+            }
+        };
         let view = self.browsers.entry(doc_id).or_default();
+        view.meet(&tree);
         let rows: Vec<(usize, browser::Node, bool)> = view
             .rows(&tree)
             .into_iter()
@@ -1844,7 +1851,13 @@ impl Shell {
                     cw_design::construction::ConstructionKind::Axis => Icon::Axis,
                     cw_design::construction::ConstructionKind::Point => Icon::Point,
                 },
-                NodeKind::Occurrence(_) => Icon::Component,
+                NodeKind::Occurrence(_) | NodeKind::CamRoot | NodeKind::Models => Icon::Component,
+                NodeKind::ManufacturingModels | NodeKind::NestStudy(_) | NodeKind::Setups => {
+                    Icon::Folder
+                }
+                NodeKind::Nest(..) => Icon::Viewports,
+                NodeKind::NestSheet(..) => Icon::Plane,
+                NodeKind::CamObject(_) => Icon::Gear,
             };
             icons::paint(
                 &painter,
@@ -1883,7 +1896,16 @@ impl Shell {
             }
             let mut node_ctx = browser_context(&base_ctx, &node.kind, entity.as_ref());
             node_ctx.isolated_picked = isolated.contains(&node.kind);
+            let nest_menu = crate::manufacturing::browser::menu(&node.kind);
             r.context_menu(|ui| {
+                for &cmd in nest_menu {
+                    if ui.button(crate::labels::menu_label(cmd)).clicked() {
+                        acts.push(Act::Run(cmd.to_owned(), String::new()));
+                    }
+                }
+                if !nest_menu.is_empty() {
+                    ui.separator();
+                }
                 for (gi, group) in context_groups(&node_ctx).into_iter().enumerate() {
                     if gi > 0 {
                         ui.separator();
