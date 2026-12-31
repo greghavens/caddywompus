@@ -8,8 +8,8 @@
 //! memory ([`Ptr`]), so aliasing between arguments and storage behaves exactly as it does
 //! in the nester. The constants below name slots by byte offset into the memory.
 //!
-//! Pages of shapes, points, parts and plates are swapped through direct-access record
-//! files of fixed-length records, kept in memory by file unit and record number.
+//! Pages of shapes, points, parts and plates are swapped through direct-access files of
+//! fixed-length records; the engine keeps each file's bytes in memory by file unit.
 
 use std::collections::HashMap;
 
@@ -18,6 +18,7 @@ use super::mem::Block;
 
 mod cross;
 mod fit;
+mod io;
 pub(crate) mod layout;
 mod pick;
 mod segs;
@@ -30,7 +31,7 @@ pub(crate) type Ptr = isize;
 /// Bytes of the statics, constants and common storage.
 pub(crate) const STORAGE_LEN: usize = 0x0120_e490;
 /// Bytes of the call stack that follows the storage.
-pub(crate) const STACK_LEN: usize = 0x0040_0000;
+pub(crate) const STACK_LEN: usize = 0x0100_0000;
 /// Bytes of the engine memory.
 pub(crate) const MEM_LEN: usize = STORAGE_LEN + STACK_LEN;
 /// Bytes of one record of the direct-access files.
@@ -47,8 +48,11 @@ pub(crate) struct Engine {
     pub(crate) m: Block,
     /// Lowest offset in use on the stack; frames grow downward from the end of memory.
     pub(crate) sp: Ptr,
-    /// Records by file unit, then record number.
-    pub(crate) files: HashMap<i32, HashMap<i32, Vec<u8>>>,
+    /// File contents by file unit.
+    pub(crate) files: HashMap<i32, Vec<u8>>,
+    /// The first error that ends the run (a record past the end of its file and the like);
+    /// the run's results are not used once it is set.
+    pub(crate) fault: Option<String>,
 }
 
 impl Default for Engine {
@@ -64,6 +68,7 @@ impl Engine {
             m: Block::new(MEM_LEN),
             sp: MEM_LEN as Ptr,
             files: HashMap::new(),
+            fault: None,
         }
     }
 
@@ -193,15 +198,22 @@ pub struct DevResult {
     pub real: Option<f32>,
 }
 
-/// Runs the ported routine `name` on engine memory `mem` ([`MEM_LEN`] bytes) with its
-/// arguments `args` (offsets into it), the stack in use from `sp` up (comparison tooling
-/// only).
+/// Runs the ported routine `name` on engine memory `mem` ([`MEM_LEN`] bytes) and the
+/// files `files` (contents by unit) with its arguments `args` (offsets into memory), the
+/// stack in use from `sp` up (comparison tooling only).
 #[doc(hidden)]
-pub fn dev_call(name: &str, mem: &mut Vec<u8>, args: &[isize], sp: isize) -> DevResult {
+pub fn dev_call(
+    name: &str,
+    mem: &mut Vec<u8>,
+    files: &mut HashMap<i32, Vec<u8>>,
+    args: &[isize],
+    sp: isize,
+) -> DevResult {
     let mut e = Engine {
         m: Block::from_raw(mem, MEM_LEN),
         sp,
-        files: HashMap::new(),
+        files: std::mem::take(files),
+        fault: None,
     };
     let a = |i: usize| args[i];
     let mut r = DevResult::default();
@@ -311,10 +323,59 @@ pub fn dev_call(name: &str, mem: &mut Vec<u8>, args: &[isize], sp: isize) -> Dev
             let v = e.pick_best_position(a(0), a(1));
             r.int = Some(i64::from(v));
         }
+        "read_record" => e.read_record(a(0), a(1), a(2), a(3), a(4)),
+        "write_record" => e.write_record(a(0), a(1), a(2), a(3), a(4)),
+        "page_to" => {
+            let v = e.page_to(
+                a(0),
+                a(1),
+                a(2),
+                a(3),
+                a(4),
+                a(5),
+                a(6),
+                a(7),
+                a(8),
+                a(9),
+                a(10),
+            );
+            r.int = Some(i64::from(v));
+        }
+        "trimmed_len" => {
+            let v = e.trimmed_len(a(0), args[1] as i32);
+            r.int = Some(i64::from(v));
+        }
+        "is_named" => {
+            let v = e.is_named(a(0), args[1] as i32);
+            r.int = Some(i64::from(v));
+        }
+        "plate_named" => {
+            let v = e.plate_named(a(0));
+            r.int = Some(i64::from(v));
+        }
+        "pool_string" => e.pool_string(a(0), a(1), args[2] as i32),
+        "for_pages" => {
+            let what = match args[9] {
+                0 => io::PageStep::KitSets,
+                1 => io::PageStep::MostPieces,
+                2 => io::PageStep::ClearPlates,
+                3 => io::PageStep::PickTotals,
+                v => panic!("page routine {v} not ported"),
+            };
+            e.for_pages(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), what);
+        }
+        "kit_sets_on_page" => e.kit_sets_on_page(a(0), a(1), a(2), a(3)),
+        "most_pieces_on_page" => e.most_pieces_on_page(a(0), a(1), a(2), a(3)),
+        "pick_totals_on_page" => e.pick_totals_on_page(a(0), a(1), a(2), a(3)),
+        "clear_plate_page" => e.clear_plate_page(a(0), a(1)),
         "chop_segment" => e.chop_segment(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7)),
         _ => panic!("unknown routine {name}"),
     }
     *mem = e.m.raw().to_vec();
+    *files = e.files;
+    if let Some(f) = e.fault {
+        eprintln!("engine fault: {f}");
+    }
     r
 }
 
