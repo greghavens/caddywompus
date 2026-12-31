@@ -16,10 +16,13 @@ use std::collections::HashMap;
 use super::arcs::{Consts, turn_angle};
 use super::mem::Block;
 
+mod clip;
 mod cross;
 mod fit;
+mod inter;
 mod io;
 pub(crate) mod layout;
+mod overlap;
 mod pick;
 mod segs;
 mod side;
@@ -354,6 +357,77 @@ pub fn dev_call(
             r.int = Some(i64::from(v));
         }
         "pool_string" => e.pool_string(a(0), a(1), args[2] as i32),
+        "line_cross" => {
+            let v = e.line_cross(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7));
+            r.int = Some(i64::from(v));
+        }
+        "seg_cross" => {
+            let v = e.seg_cross(a(0), a(1), a(2), a(3), a(4), a(5));
+            r.int = Some(i64::from(v));
+        }
+        "line_arc" => {
+            let v = e.line_arc(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7), a(8), a(9));
+            r.int = Some(i64::from(v));
+        }
+        "arc_arc" => {
+            let v = e.arc_arc(
+                a(0),
+                a(1),
+                a(2),
+                a(3),
+                a(4),
+                a(5),
+                a(6),
+                a(7),
+                a(8),
+                a(9),
+                a(10),
+                a(11),
+            );
+            r.int = Some(i64::from(v));
+        }
+        "clip_step" => {
+            let v = e.clip_step(a(0), a(1), a(2), a(3), a(4), a(5), a(6));
+            r.int = Some(i64::from(v));
+        }
+        "step_meets" => {
+            let v = e.step_meets(a(0), a(1), a(2), a(3), a(4), a(5), a(6), a(7));
+            r.int = Some(i64::from(v));
+        }
+        "holds" => {
+            let v = e.holds(
+                a(0),
+                a(1),
+                a(2),
+                a(3),
+                a(4),
+                a(5),
+                a(6),
+                a(7),
+                a(8),
+                a(9),
+                a(10),
+            );
+            r.int = Some(i64::from(v));
+        }
+        "vertical_crossings" => e.vertical_crossings(a(0), a(1), a(2), a(3), a(4), a(5), a(6)),
+        "outlines_overlap" => {
+            let v = e.outlines_overlap(
+                a(0),
+                a(1),
+                a(2),
+                a(3),
+                a(4),
+                a(5),
+                a(6),
+                a(7),
+                a(8),
+                a(9),
+                a(10),
+                a(11),
+            );
+            r.int = Some(i64::from(v));
+        }
         "for_pages" => {
             let what = match args[9] {
                 0 => io::PageStep::KitSets,
