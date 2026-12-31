@@ -34,6 +34,38 @@ fn conflict() -> SketchError {
     SketchError::InvalidGeometry("constraint_conflict")
 }
 
+/// A constraint of this module's kinds the geometry meets, and whether its two curves meet
+/// in an end they share.
+#[derive(Clone, Debug)]
+pub(crate) struct Contact {
+    constraint: GeometricConstraint,
+    /// The place of the shared end in each curve's pair of ends.
+    joined: Option<[usize; 2]>,
+}
+
+/// A constraint between two entities of equal standing with the two exchanged: the other
+/// one moves.
+pub(crate) fn swapped(c: &GeometricConstraint) -> Option<GeometricConstraint> {
+    use GeometricConstraint as C;
+    macro_rules! swap {
+        ($($kind:ident)*) => {
+            match c {
+                $(C::$kind { first, second } => Some(C::$kind {
+                    first: *second,
+                    second: *first,
+                }),)*
+                C::Symmetry { first, second, line } => Some(C::Symmetry {
+                    first: *second,
+                    second: *first,
+                    line: *line,
+                }),
+                _ => None,
+            }
+        };
+    }
+    swap!(Tangent Smooth HorizontalPoints VerticalPoints Parallel Equal Collinear Concentric)
+}
+
 /// How a curve leaves one of its ends: the end, the unit direction into the curve and the
 /// curvature vector.
 #[derive(Clone, Copy, Debug)]
@@ -625,121 +657,129 @@ impl Sketch {
                 .zip(held.positions())
                 .any(|(p, q)| p.distance_to(q) > 1e-9);
         if !changed {
-            *self = held;
+            self.restore(held);
         }
         Ok(changed)
     }
 
     /// The constraints only [`Self::contact_holds`] checks that the geometry meets now.
-    pub(crate) fn contacts(&self) -> Vec<GeometricConstraint> {
-        let plan = EditPlan::default();
+    pub(crate) fn contacts(&self) -> Vec<Contact> {
         self.constraints
             .iter()
-            .filter(|c| {
-                matches!(
-                    c,
-                    GeometricConstraint::Tangent { .. }
-                        | GeometricConstraint::Smooth { .. }
-                        | GeometricConstraint::Symmetry { .. }
-                        | GeometricConstraint::HorizontalPoints { .. }
-                        | GeometricConstraint::VerticalPoints { .. }
-                ) && self.contact_holds(&plan, c) == Some(true)
-            })
-            .cloned()
+            .filter_map(|c| self.contact(c))
             .collect()
+    }
+
+    /// `c` as a contact, when it is one and the geometry meets it.
+    pub(crate) fn contact(&self, c: &GeometricConstraint) -> Option<Contact> {
+        let plan = EditPlan::default();
+        (self.contact_holds(&plan, c) == Some(true)).then(|| {
+            let joined = match c {
+                GeometricConstraint::Tangent { first, second }
+                | GeometricConstraint::Smooth { first, second } => self
+                    .contact_curve(&plan, *first)
+                    .zip(self.contact_curve(&plan, *second))
+                    .and_then(|(a, b)| {
+                        let (p, _, j) = joint(&a, &b)?;
+                        let i = ends(&a)?
+                            .iter()
+                            .position(|e| e.at.distance_to(p.at) <= JOINT_TOL)?;
+                        Some([i, j])
+                    }),
+                _ => None,
+            };
+            Contact {
+                constraint: c.clone(),
+                joined,
+            }
+        })
+    }
+
+    /// The shift that brings the shared end of a contact's second curve back to the first
+    /// one's; `None` when a curve has no ends.
+    fn joint_gap(&self, plan: &EditPlan, contact: &Contact) -> Option<Vector3> {
+        let Some([i, j]) = contact.joined else {
+            return Some(Vector3::ZERO);
+        };
+        let ids = contact.constraint.entities();
+        let a = ends(&self.contact_curve(plan, *ids.first()?)?)?;
+        let b = ends(&self.contact_curve(plan, *ids.get(1)?)?)?;
+        Some(a[i].at - b[j].at)
+    }
+
+    /// Whether the planned geometry still meets a contact, in the end it was met in.
+    fn contact_kept(&self, plan: &EditPlan, contact: &Contact) -> bool {
+        self.contact_holds(plan, &contact.constraint) == Some(true)
+            && self
+                .joint_gap(plan, contact)
+                .is_some_and(|gap| gap.length() <= JOINT_TOL)
+    }
+
+    /// Plans a contact met again by a move of its second curve, or of its first one.
+    fn plan_kept(&self, contact: &Contact, move_first: bool) -> Result<EditPlan, SketchError> {
+        let mut plan = EditPlan::default();
+        let c = &contact.constraint;
+        let gap = self.joint_gap(&plan, contact).ok_or(conflict())?;
+        if gap.length() > JOINT_TOL {
+            let ids = c.entities();
+            let (id, by) = if move_first {
+                (ids[0], -gap)
+            } else {
+                (ids[1], gap)
+            };
+            self.plan_curve_transform(&mut plan, id, &Matrix4::from_translation(by))?;
+        }
+        if self.contact_holds(&plan, c) != Some(true) {
+            let other = move_first.then(|| swapped(c)).flatten();
+            self.plan_contact(&mut plan, other.as_ref().unwrap_or(c))?;
+        }
+        self.reattach(&mut plan, None)?;
+        self.verify_plan_without(&plan, None, None, &[], &[])?;
+        if self.contact_kept(&plan, contact) {
+            Ok(plan)
+        } else {
+            Err(conflict())
+        }
     }
 
     /// Meets again the constraints of `contacts` an edit of `held` broke, by moving their
     /// other curves; false, with the sketch as the edit left it, when that is not possible.
-    pub(crate) fn keep_contacts(
-        &mut self,
-        contacts: &[GeometricConstraint],
-        held: EntityId,
-    ) -> bool {
+    pub(crate) fn keep_contacts(&mut self, contacts: &[Contact], held: EntityId) -> bool {
         let left = self.clone();
         // Meeting one constraint may break another: a few rounds settle a chain of them.
         for _ in 0..=contacts.len() {
             let mut met = true;
-            for c in contacts {
-                let plan = EditPlan::default();
-                if self.contact_holds(&plan, c) != Some(false) {
+            for contact in contacts {
+                let now = EditPlan::default();
+                if self.contact_kept(&now, contact) {
                     continue;
                 }
                 met = false;
-                let swapped = match c {
-                    GeometricConstraint::Tangent { first, second } => {
-                        GeometricConstraint::Tangent {
-                            first: *second,
-                            second: *first,
-                        }
-                    }
-                    GeometricConstraint::Smooth { first, second } => GeometricConstraint::Smooth {
-                        first: *second,
-                        second: *first,
-                    },
-                    GeometricConstraint::Symmetry {
-                        first,
-                        second,
-                        line,
-                    } => GeometricConstraint::Symmetry {
-                        first: *second,
-                        second: *first,
-                        line: *line,
-                    },
-                    GeometricConstraint::HorizontalPoints { first, second } => {
-                        GeometricConstraint::HorizontalPoints {
-                            first: *second,
-                            second: *first,
-                        }
-                    }
-                    GeometricConstraint::VerticalPoints { first, second } => {
-                        GeometricConstraint::VerticalPoints {
-                            first: *second,
-                            second: *first,
-                        }
-                    }
-                    other => other.clone(),
-                };
                 // The edited entity stays where the edit put it.
-                let moves_held = c.entities().get(1) == Some(&held);
-                let order = if moves_held {
-                    [&swapped, c]
-                } else {
-                    [c, &swapped]
-                };
+                let moves_held = contact.constraint.entities().get(1) == Some(&held);
+                let plans: Vec<EditPlan> = [moves_held, !moves_held]
+                    .into_iter()
+                    .filter_map(|first| self.plan_kept(contact, first).ok())
+                    .collect();
                 // A move that leaves the other constraints met comes before one that breaks
                 // them for the next round.
-                let done = [true, false].into_iter().any(|strict| {
-                    order.into_iter().any(|c| {
-                        let mut plan = EditPlan::default();
-                        let planned = self
-                            .plan_contact(&mut plan, c)
-                            .and_then(|()| self.reattach(&mut plan, None))
-                            .and_then(|()| self.verify_plan_without(&plan, None, None, &[], &[]));
-                        let now = EditPlan::default();
-                        let ok = planned.is_ok()
-                            && self.contact_holds(&plan, c) != Some(false)
-                            && !(strict
-                                && contacts.iter().any(|o| {
-                                    self.contact_holds(&now, o) == Some(true)
-                                        && self.contact_holds(&plan, o) == Some(false)
-                                }));
-                        if ok {
-                            self.commit_plan(plan);
-                        }
-                        ok
-                    })
-                });
-                if !done {
-                    *self = left;
+                let breaks_none = |plan: &EditPlan| {
+                    contacts
+                        .iter()
+                        .all(|o| !self.contact_kept(&now, o) || self.contact_kept(plan, o))
+                };
+                let best = plans.iter().position(breaks_none).unwrap_or(0);
+                let Some(plan) = plans.into_iter().nth(best) else {
+                    self.restore(left);
                     return false;
-                }
+                };
+                self.commit_plan(plan);
             }
             if met {
                 return true;
             }
         }
-        *self = left;
+        self.restore(left);
         false
     }
 
@@ -782,7 +822,7 @@ impl Sketch {
         match self.drag_by_solver(id, shift) {
             Some(Ok(moved)) => Ok(moved),
             Some(Err(_)) => {
-                *self = held;
+                self.restore(held);
                 Ok(false)
             }
             None => Ok(false),
@@ -1117,6 +1157,54 @@ mod tests {
         s.add_tangent(Some(e), Some(f)).unwrap();
         assert_eq!(tangent(&curve(&s, e), &curve(&s, c)), Some(true));
         assert_eq!(tangent(&curve(&s, e), &curve(&s, f)), Some(true));
+    }
+
+    #[test]
+    fn a_curvature_joint_stays_joined_or_the_edit_is_refused() {
+        let made = |s: &mut Sketch| {
+            let l = line(s, p(-3., -1.), p(0., 0.));
+            let points =
+                [p(0., 0.), p(1., 2.), p(3., 1.)].map(crate::creators::SplinePointArg::Raw);
+            let sp = s.add_fitted_spline(&points).unwrap();
+            s.add_smooth(Some(l), Some(sp)).unwrap();
+            (l, sp)
+        };
+        let mut s = sketch();
+        let (l, sp) = made(&mut s);
+        s.add_horizontal(Some(l)).unwrap();
+        let (a, b) = (ends(&curve(&s, l)).unwrap(), ends(&curve(&s, sp)).unwrap());
+        assert!(a[1].at.distance_to(b[0].at) < 1e-9);
+        assert!(b[0].into.y.abs() < 1e-7 && b[0].curvature.length() < 1e-7);
+        // With a fixed spline the line would have to leave it.
+        let mut s = sketch();
+        let (l, sp) = made(&mut s);
+        s.set_is_fixed(sp, true).unwrap();
+        let before = s.positions();
+        assert_eq!(s.add_horizontal(Some(l)), Err(conflict()));
+        assert_eq!(s.positions(), before);
+        assert_eq!(s.constraints().len(), 1);
+        // A recorded one is taken as it was.
+        s.set_replaying(true);
+        s.add_horizontal(Some(l)).unwrap();
+        assert_eq!(s.constraints().len(), 2);
+    }
+
+    #[test]
+    fn the_free_curve_moves_whichever_is_picked_first() {
+        for line_first in [true, false] {
+            let mut s = sketch();
+            let e = s
+                .add_ellipse(PointArg::Raw(p(0., 0.)), p(4., 0.), p(0., 2.))
+                .unwrap();
+            s.set_is_fixed(e, true).unwrap();
+            let l = line(&mut s, p(-5., 5.), p(5., 5.));
+            let (a, b) = if line_first { (l, e) } else { (e, l) };
+            s.add_tangent(Some(a), Some(b)).unwrap();
+            let CurveGeometry::Line(g) = curve(&s, l) else {
+                panic!("a line")
+            };
+            assert!((g.start().y - 2.).abs() < 1e-9);
+        }
     }
 
     #[test]
