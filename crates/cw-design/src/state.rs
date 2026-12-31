@@ -336,6 +336,8 @@ pub(crate) struct State {
     /// Base body slots and their source geometry in working models.
     pub derived_bodies: Vec<DirectBody>,
     pub derived_solids: BTreeMap<u64, crate::geometry::DerivedSolids>,
+    /// The sketch open for editing.
+    pub(crate) open_sketch: Option<crate::feature_edit::OpenSketch>,
     /// Local feature inputs.
     pub feature_geometry: BTreeMap<u64, crate::geometry::FeatureGeometry>,
     /// A process-wide unique number that changes with every applied operation.
@@ -537,6 +539,7 @@ impl State {
             op_count: 0,
             derived_bodies: Vec::new(),
             derived_solids: BTreeMap::new(),
+            open_sketch: None,
             feature_geometry: BTreeMap::new(),
             revision: next_revision(),
             browser_groups: BTreeMap::new(),
@@ -1205,26 +1208,24 @@ impl State {
                     .filter(|e| matches!(e.data, EntryData::Feature { .. }))
                     .map(|e| e.index)
                     .ok_or_else(|| DesignError::internal("geometry without a new feature"))?;
-                if matches!(geometry, crate::geometry::FeatureGeometry::ImportedBody(_)) {
-                    self.held_bodies.insert(index, 1);
+                self.attach_geometry(index, geometry, &mut events)?;
+            }
+            Op::RedefineFeature {
+                entry,
+                class,
+                dimensions,
+                spec,
+            } => {
+                let class = feature_class_from_index(*class)
+                    .ok_or_else(|| DesignError::internal("unknown feature class"))?;
+                self.revise_feature_parameters(*entry, class, dimensions, &mut events)?;
+                // The feature consumes only what its new inputs name.
+                self.deps
+                    .retain(|d| d.consumer != *entry || d.bits != crate::recompute::DEP_INPUT);
+                self.lost_references.remove(entry);
+                if let Some(geometry) = spec {
+                    self.attach_geometry(*entry, geometry, &mut events)?;
                 }
-                if let crate::geometry::FeatureGeometry::PlaneSplit {
-                    plane: crate::construction::entity::Target::User(id),
-                    ..
-                } = geometry
-                    && self.entry(*id).is_some()
-                {
-                    self.record_dependency(*id, index, crate::recompute::DEP_INPUT, &mut events)?;
-                }
-                for sketch in geometry.section_sketches() {
-                    self.record_dependency(
-                        sketch,
-                        index,
-                        crate::recompute::DEP_INPUT,
-                        &mut events,
-                    )?;
-                }
-                self.feature_geometry.insert(index, geometry.clone());
             }
             Op::AddSketchDimension {
                 sketch,
@@ -1797,6 +1798,31 @@ impl State {
         Ok(())
     }
 
+    /// Stores a feature's geometric inputs and the entries they consume.
+    fn attach_geometry(
+        &mut self,
+        index: u64,
+        geometry: &crate::geometry::FeatureGeometry,
+        events: &mut Vec<DesignEvent>,
+    ) -> DesignResult<()> {
+        if matches!(geometry, crate::geometry::FeatureGeometry::ImportedBody(_)) {
+            self.held_bodies.insert(index, 1);
+        }
+        if let crate::geometry::FeatureGeometry::PlaneSplit {
+            plane: crate::construction::entity::Target::User(id),
+            ..
+        } = geometry
+            && self.entry(*id).is_some()
+        {
+            self.record_dependency(*id, index, crate::recompute::DEP_INPUT, events)?;
+        }
+        for sketch in geometry.section_sketches() {
+            self.record_dependency(sketch, index, crate::recompute::DEP_INPUT, events)?;
+        }
+        self.feature_geometry.insert(index, geometry.clone());
+        Ok(())
+    }
+
     fn revise_feature_parameters(
         &mut self,
         entry: u64,
@@ -1811,7 +1837,8 @@ impl State {
             return Err(DesignError::bad_call("wrong feature class"));
         }
         let fid = *fid;
-        let mut prior = std::collections::BTreeMap::new();
+        // Several parameters may share a role (one size for each edge set).
+        let mut prior = std::collections::BTreeMap::<String, std::collections::VecDeque<_>>::new();
         for index in self.params.owned_by(entry) {
             if let Some(ParamOwner::Model {
                 role,
@@ -1819,13 +1846,16 @@ impl State {
                 ..
             }) = self.params.record(index).map(|p| &p.owner)
             {
-                prior.insert(role.clone(), (index, *pid));
+                prior
+                    .entry(role.clone())
+                    .or_default()
+                    .push_back((index, *pid));
             }
         }
         let mut edits = Vec::new();
         let mut next = Vec::with_capacity(dimensions.len());
         for (role, expression) in dimensions {
-            if let Some((index, pid)) = prior.remove(role) {
+            if let Some((index, pid)) = prior.get_mut(role).and_then(|p| p.pop_front()) {
                 next.push(pid);
                 edits.push((
                     index,
@@ -1846,7 +1876,7 @@ impl State {
         }
         for index in self
             .params
-            .release(prior.into_values().map(|(i, _)| i).collect())
+            .release(prior.into_values().flatten().map(|(i, _)| i).collect())
         {
             events.push(DesignEvent::ParameterDeleted {
                 name: format!("#{index}"),
