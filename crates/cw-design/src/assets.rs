@@ -57,6 +57,8 @@ pub(crate) struct AssetStore {
     pub body_material: BTreeMap<(u64, u32), String>,
     /// Appearance overrides.
     pub appearance: BTreeMap<AppearanceOwner, String>,
+    /// The names bodies were given (others read as their default name).
+    pub body_names: BTreeMap<(u64, u32), String>,
     /// Sheet-metal rules of components.
     pub sheet_metal: BTreeMap<u64, String>,
     pub sheet_rules: Option<String>,
@@ -80,6 +82,8 @@ pub enum AssetOp {
     BodyMaterial(u64, u32, Option<String>),
     /// Sets (or clears) an appearance override.
     Appearance(AppearanceOwner, Option<String>),
+    /// Names a body.
+    BodyName(u64, u32, String),
     /// Sets a component's sheet-metal rule.
     SheetMetalRule(u64, String),
     /// Sets a component's plastic rule.
@@ -100,6 +104,24 @@ pub enum AssetOp {
     },
     /// Link a specific document definition to an owner, even if names coincide.
     PlasticAssignment(u64, u64, String),
+}
+
+impl AssetStore {
+    /// Moves what is assigned to bodies over to their new keys.
+    pub(crate) fn rekey_bodies(&mut self, moved: &[((u64, u32), (u64, u32))]) {
+        for (old, new) in moved {
+            if let Some(name) = self.body_names.remove(old) {
+                self.body_names.insert(*new, name);
+            }
+            if let Some(material) = self.body_material.remove(old) {
+                self.body_material.insert(*new, material);
+            }
+            if let Some(look) = self.appearance.remove(&AppearanceOwner::Body(old.0, old.1)) {
+                self.appearance
+                    .insert(AppearanceOwner::Body(new.0, new.1), look);
+            }
+        }
+    }
 }
 
 impl State {
@@ -135,6 +157,11 @@ impl State {
                     self.assets.appearance.remove(owner);
                 }
             },
+            AssetOp::BodyName(source, ordinal, name) => {
+                self.assets
+                    .body_names
+                    .insert((*source, *ordinal), name.clone());
+            }
             AssetOp::SheetMetalRule(c, r) => {
                 self.assets.sheet_metal.insert(*c, r.clone());
             }
