@@ -664,7 +664,7 @@ pub(crate) fn add_creator_curves(
                 {
                     I::SharedArc {
                         points,
-                        sweep: *sweep,
+                        sweep: Some(*sweep),
                     }
                 } else {
                     c.clone()
@@ -1158,9 +1158,13 @@ mod tests {
         let b = line(&mut ui, k, [0., 2.], [4., 3.]);
         let picks = |list: &[usize]| list.iter().map(|i| curve_pick(k, *i)).collect::<Vec<_>>();
         assert_eq!(run(&mut ui, "ConstraintFix", picks(&[b])), "");
+        assert_eq!(run(&mut ui, "ConstraintFix", picks(&[a])), "");
         assert!(run(&mut ui, "ConstraintParallel", picks(&[a, b])).contains("Parallel"));
-        assert_eq!(run(&mut ui, "ConstraintFix", picks(&[b])), "");
+        // The free one turns, though it was picked first.
+        assert_eq!(run(&mut ui, "ConstraintFix", picks(&[a])), "");
         assert_eq!(run(&mut ui, "ConstraintParallel", picks(&[a, b])), "");
+        assert_eq!(ends(&mut ui, k, b), ([0., 2.], [4., 3.]));
+        assert_eq!(run(&mut ui, "ConstraintFix", picks(&[b])), "");
         // All become construction, then all normal.
         assert_eq!(run(&mut ui, "SketchConstructionCmd", picks(&[a])), "");
         assert_eq!(run(&mut ui, "SketchConstructionCmd", picks(&[a, b])), "");
