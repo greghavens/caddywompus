@@ -464,7 +464,9 @@ impl NestingAsset {
             );
             if let Some(rest) = &rest {
                 report.number_of_remnants += layout.repeats;
-                report.remnant_area_left += kept_area(&stock.plate, rest, kerf) * copies;
+                report.remnant_area_left +=
+                    f64::from(rest.area(stock.plate.length, stock.plate.width, kerf as f32))
+                        * copies;
             }
             let marks = sheet_marks(&stock.plate, rest.as_ref());
             let result_file = serde_json::to_string(&shapes).map_err(|e| e.to_string())?;
@@ -490,7 +492,8 @@ impl NestingAsset {
                     items: items.clone(),
                     result_file: result_file.clone(),
                     marks: marks.clone(),
-                    frame: Some(frame),
+                    // the margin the nester was given, as its result records it
+                    frame: Some(margin),
                     pushed_to: Some(pushed),
                     working_model: None,
                     model_by_command: false,
@@ -698,16 +701,6 @@ fn extent<'a>(segments: impl Iterator<Item = &'a NestSegment>) -> (f32, f32) {
         high = (high.0.max(x), high.1.max(y));
     }
     ((high.0 - low.0) as f32, (high.1 - low.1) as f32)
-}
-
-/// The area (mm²) kept of the rest of a sheet, `kerf` lost along each cut.
-fn kept_area(plate: &RectStock, rest: &Rest, kerf: f64) -> f64 {
-    let w = f64::from(rest.high.0 - rest.low.0) - kerf;
-    let h = f64::from(rest.high.1 - rest.low.1) - kerf;
-    match rest.shape {
-        RestShape::Beside | RestShape::Along => w * h,
-        RestShape::Around => w * f64::from(plate.width) + h * f64::from(plate.length) - w * h,
-    }
 }
 
 /// The result layer of what is drawn of the sheet itself.
@@ -1693,7 +1686,7 @@ mod tests {
             );
             assert_eq!(
                 (sheet.frame, sheet.pushed_to),
-                (Some(2.), Some((false, false)))
+                (Some(-1.), Some((false, false)))
             );
             let shapes: Vec<Vec<NestSegment>> = serde_json::from_str(&sheet.result_file).unwrap();
             for (item, shape) in sheet.items.iter().zip(&shapes) {
@@ -1885,5 +1878,29 @@ mod tests {
             assert_eq!(nest.compute_status, 0, "algorithm {algorithm}");
             assert!(!nest.sheets.is_empty());
         }
+    }
+
+    #[test]
+    fn the_rest_round_a_nest_loses_the_gap_once() {
+        let mut a = mixed();
+        by_rectangles(&mut a);
+        a.sources.truncate(1);
+        a.studies[0].components.truncate(1);
+        a.sources[0].segments.clear();
+        a.sources[0].outline = vec![(0., 0.), (80., 0.), (80., 100.), (0., 100.)];
+        a.sources[0].quantity = 1;
+        (a.packagings[0].length, a.packagings[0].width) = (400., 250.);
+        let m = a.materials[0].nesting.as_mut().unwrap();
+        (m.frame_width, m.item_separation) = (24., 12.);
+        let props = &mut a.studies[0].props;
+        props.insert("requestedMinimization".into(), 3.);
+        let nest = solved(&mut a);
+        let report = nest.report.as_ref().unwrap();
+        assert_eq!(report.number_of_remnants, 1);
+        assert!(
+            (report.remnant_area_left - 85_400.).abs() < 1.,
+            "{}",
+            report.remnant_area_left
+        );
     }
 }
