@@ -965,6 +965,27 @@ pub fn dev_call(
             a(11),
             a(12),
         ),
+        "tick_merges" => e.tick_merges(),
+        "merge_groups" => {
+            let store = |k: usize| merge::Store {
+                b: a(k),
+                xs: a(k + 1),
+                ys: a(k + 2),
+                kinds: a(k + 3),
+                page: region::ShapePage {
+                    a: a(k + 4),
+                    b: a(k + 5),
+                    bx: a(k + 6),
+                    c: a(k + 7),
+                    d: a(k + 8),
+                    kind: a(k + 9),
+                    e: a(k + 10),
+                    f: a(k + 11),
+                    first: a(k + 12),
+                },
+            };
+            e.merge_groups(store(0), store(13), store(26), a(39), a(40), a(41));
+        }
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
