@@ -425,6 +425,33 @@ impl Track {
         }
     }
 
+    /// As [`nearest`] for the whole contour.
+    fn nearest(&self, p: (f64, f64)) -> (f64, (f64, f64)) {
+        let off = |i: usize| {
+            let (low, high) = self.extents[i];
+            let beside = |v: f64, a: f64, b: f64| (a - v).max(v - b).max(0.0);
+            beside(p.0, low.0, high.0).hypot(beside(p.1, low.1, high.1))
+        };
+        let mut best = (f64::INFINITY, (0.0, 0.0));
+        let mut open = vec![(off(1), 1)];
+        while let Some((away, i)) = open.pop() {
+            if away >= best.0 {
+                continue;
+            }
+            if i < self.leaves {
+                let (a, b) = ((off(2 * i), 2 * i), (off(2 * i + 1), 2 * i + 1));
+                // The nearer one is looked at first.
+                open.extend(if a.0 < b.0 { [b, a] } else { [a, b] });
+            } else if let Some(s) = self.pieces.get(i - self.leaves) {
+                let found = nearest(std::slice::from_ref(s), p);
+                if found.0 < best.0 {
+                    best = found;
+                }
+            }
+        }
+        best
+    }
+
     /// Whether no part of the contour is as near to a point as `gap`.
     fn clear(&self, p: (f64, f64), gap: f64) -> bool {
         let mut open = vec![1];
@@ -553,39 +580,29 @@ fn encloses(
     let (middle, length) = (along(side, 0.5), long(side));
     avoid.retain(|c| (c.0 - middle.0).hypot(c.1 - middle.1) <= 2.0 * length);
     // Of one more places than there are corners one is off them all by a part of the distance
-    // between two; the first that is well off them is taken.
-    let marks: Vec<_> = avoid
-        .iter()
-        .map(|&c| ShapeSegment::Line { from: c, to: c })
-        .collect();
-    let marks = Track::new(&marks);
+    // between two. Where the contours run alongside each other they do so exactly, while
+    // near a corner the outer one may run across: the place where they are closest to
+    // parallel tells.
     let places = avoid.len() + 1;
     let step = scattered(places);
-    let place = |i: usize| along(side, ((i * step % places) as f64 + 0.5) / places as f64);
-    // Whether the inner contour is inside, as a place on the side tells; near a corner the
-    // outer contour may run across it there, which tells nothing.
-    let tells = |p: (f64, f64)| {
-        let (far, theirs) = nearest(outer.0, p);
+    let mut best = (f64::INFINITY, false);
+    for i in 0..places {
+        let p = along(side, ((i * step % places) as f64 + 0.5) / places as f64);
+        let (far, theirs) = track.nearest(p);
         if far > size * 1e-9 {
-            return Some(holds(outer.0, p));
+            return holds(outer.0, p);
         }
         let ours = nearest(std::slice::from_ref(side), p).1;
-        let along = ours.0 * theirs.0 + ours.1 * theirs.1;
-        let across = ours.0 * theirs.1 - ours.1 * theirs.0;
-        let same_way = along > 0.0;
-        (along.abs() > across.abs())
-            .then_some(same_way == ((outer.1.area2 > 0.0) == (inner.1.area2 > 0.0)))
-    };
-    std::iter::successors(Some(2.0 * length / places as f64), |gap| Some(gap / 2.0))
-        .take_while(|gap| *gap > size * 1e-12)
-        .find_map(|gap| {
-            (0..places)
-                .map(place)
-                .filter(|p| marks.clear(*p, gap))
-                .find_map(tells)
-        })
-        .or_else(|| (0..places).map(place).find_map(tells))
-        .unwrap_or(false)
+        let with = ours.0 * theirs.0 + ours.1 * theirs.1;
+        let across = (ours.0 * theirs.1 - ours.1 * theirs.0).abs() / with.abs();
+        if across < best.0 {
+            best = (across, with > 0.0);
+        }
+        if across < 1e-9 {
+            break;
+        }
+    }
+    best.1 == ((outer.1.area2 > 0.0) == (inner.1.area2 > 0.0))
 }
 
 /// Orders a part's contours as the nester wants them: by piece of the part, each piece's
@@ -973,6 +990,17 @@ mod tests {
             (-4400.0, 2199.9),
         ]);
         let insert = [(0.0, 0.0), (0.0, 0.03), (0.1, 0.03), (0.1, 0.0)];
+        assert_eq!(arranged(&[polygon(&panel), polygon(&insert)]).len(), 2);
+        // The same with a shorter roof and a slanted wall.
+        let mut panel = vec![(-4400.0, -0.1), (0.09, -0.1), (0.09, 0.0), (0.0, 0.0)];
+        panel.extend((0..=10_000).map(|i| (4e-6 * f64::from(i), 0.03)));
+        panel.extend([
+            (0.3, -0.1),
+            (4400.0, -0.1),
+            (4400.0, 2199.9),
+            (-4400.0, 2199.9),
+        ]);
+        let insert = [(0.0, 0.0), (0.0, 0.03), (0.04, 0.03), (0.1, 0.0)];
         assert_eq!(arranged(&[polygon(&panel), polygon(&insert)]).len(), 2);
         // Small inserts that fill cutouts at the edge of a panel with many corners far away.
         let round = |x: f64| {
