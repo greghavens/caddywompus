@@ -659,6 +659,23 @@ pub fn dev_call(
             let v = e.part_turn_slot(a(0), a(1), a(2), a(3), args[4] as i32);
             r.int = Some(i64::from(v));
         }
+        "save_part_turns" => e.save_part_turns(
+            a(0),
+            a(1),
+            a(2),
+            a(3),
+            a(4),
+            a(5),
+            a(6),
+            a(7),
+            a(8),
+            a(9),
+            a(10),
+            a(11),
+            a(12),
+            args[13] as i32,
+            args[14] as i32,
+        ),
         "apply_matrix" => e.apply_matrix(a(0), a(1), a(2), a(3)),
         "save_outline" => e.save_outline(a(0), a(1), a(2), a(3)),
         "wrap_angle" => e.wrap_angle(a(0)),
