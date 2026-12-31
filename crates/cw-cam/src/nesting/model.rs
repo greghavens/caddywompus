@@ -436,8 +436,11 @@ pub struct ResultSheet {
     pub items: Vec<PlacedItem>,
     /// Stored result file (the engine's text form of the sheet).
     pub result_file: String,
-    /// Working (manufacturing) model, by name.
+    /// The id of its manufacturing model.
     pub working_model: Option<String>,
+    /// The model was made by command: synchronization leaves it as it is.
+    #[serde(default)]
+    pub model_by_command: bool,
 }
 
 impl ResultSheet {
@@ -607,6 +610,9 @@ pub struct NestingAsset {
     pub packagings: Vec<DocumentPackaging>,
     /// Studies in order.
     pub studies: Vec<StudyRecord>,
+    /// The manufacturing models of result sheets, in the order they were made.
+    #[serde(default)]
+    pub sheet_models: Vec<super::sheet_model::SheetModel>,
     /// The last number given to a new object's label, per engine class.
     #[serde(default)]
     pub label_counters: BTreeMap<String, u32>,
@@ -629,6 +635,7 @@ struct NestingAssetState {
     materials: Option<SavedMaterials>,
     prepared: bool,
     studies: Vec<StudyRecord>,
+    sheet_models: Vec<super::sheet_model::SheetModel>,
     packagings: Vec<DocumentPackaging>,
     label_counters: BTreeMap<String, u32>,
 }
@@ -708,6 +715,7 @@ impl NestingAsset {
             materials,
             prepared: self.prepared,
             studies: self.studies.clone(),
+            sheet_models: self.sheet_models.clone(),
             packagings: self.packagings.clone(),
             label_counters: self.label_counters.clone(),
         };
@@ -729,6 +737,7 @@ impl NestingAsset {
     fn restore(&mut self, saved: NestingAssetState) {
         self.prepared = saved.prepared;
         self.studies = saved.studies;
+        self.sheet_models = saved.sheet_models;
         self.packagings = saved.packagings;
         self.label_counters = saved.label_counters;
         let Some((materials, ids)) = saved.materials else {
@@ -1290,6 +1299,7 @@ mod tests {
             items: vec![],
             result_file: String::new(),
             working_model: None,
+            model_by_command: false,
         };
         assert_eq!(s.total_cost(), 60.0);
         assert_eq!(s.single_nested_cost(), 7.5);
