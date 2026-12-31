@@ -77,12 +77,13 @@ const RADIUS_LIMIT_U: i32 = 320_000_000;
 /// The lengths the reader checks, by element and attribute: the largest value it takes
 /// (none below zero), and what the object keeps when the value is not taken, as it is
 /// written back (`None`: left out, the object's default).
-const LENGTHS: [(&str, &str, i32, Option<&str>); 20] = [
+const LENGTHS: [(&str, &str, i32, Option<&str>); 21] = [
     ("circle", "radius", RADIUS_LIMIT_U, Some("0")),
     ("circle", "width", crate::units::WIDTH_LIMIT_U, Some("0")),
     ("wire", "width", crate::units::WIDTH_LIMIT_U, Some("0")),
     ("text", "size", crate::units::WIDTH_LIMIT_U, Some("0")),
     ("attribute", "size", crate::units::WIDTH_LIMIT_U, Some("0")),
+    ("label", "size", crate::units::WIDTH_LIMIT_U, Some("0")),
     ("hole", "drill", crate::units::WIDTH_LIMIT_U, Some("0")),
     ("smd", "dx", crate::units::WIDTH_LIMIT_U, Some("0")),
     ("smd", "dy", crate::units::WIDTH_LIMIT_U, Some("0")),
@@ -106,7 +107,7 @@ const LENGTHS: [(&str, &str, i32, Option<&str>); 20] = [
         crate::units::WIDTH_LIMIT_U,
         Some("0.1524"),
     ),
-    ("polygon", "spacing", crate::units::WIDTH_LIMIT_U, None),
+    ("polygon", "spacing", crate::units::WIDTH_LIMIT_U, Some("1.27")),
     ("polygon", "isolate", crate::units::WIDTH_LIMIT_U, None),
 ];
 
@@ -244,6 +245,7 @@ mod tests {
 <wire x1="1" y1="1" x2="2" y2="1" width="250" layer="21"/>
 <wire x1="1" y1="3" x2="2" y2="3" width="200" layer="21"/>
 <text x="20" y="1" size="-1" layer="25">S</text>
+<label x="21" y="1" size="250" layer="95"/>
 <hole x="30" y="1" drill="250"/>
 <dimension x1="40" y1="1" x2="41" y2="1" x3="40" y3="2" textsize="250" width="-1" extwidth="250" extlength="-1" extoffset="250" layer="47"/>
 <dimension x1="40" y1="3" x2="41" y2="3" x3="40" y3="4" textsize="200" width="200" extwidth="200" extlength="200" extoffset="200" layer="47"/>
@@ -272,10 +274,11 @@ mod tests {
             r#"<wire x1="1" y1="1" x2="2" y2="1" width="0""#,
             r#"<wire x1="1" y1="3" x2="2" y2="3" width="200""#,
             r#"<text x="20" y="1" size="0""#,
+            r#"<label x="21" y="1" size="0""#,
             r#"<hole x="30" y="1" drill="0"/>"#,
             r#"x3="40" y3="2" textsize="3.5" layer="47"/>"#,
             r#"textsize="200" width="200" extwidth="200" extlength="200" extoffset="200""#,
-            r#"<polygon width="0.1524" layer="21">"#,
+            r#"<polygon width="0.1524" layer="21" spacing="1.27">"#,
             r#"<polygon width="0.1524" layer="21" spacing="200" isolate="200">"#,
             r#"<smd name="3" x="3" y="0" dx="0" dy="0""#,
             r#"<smd name="4" x="4" y="0" dx="200" dy="0""#,
