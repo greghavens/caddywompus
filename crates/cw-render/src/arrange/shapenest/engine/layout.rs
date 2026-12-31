@@ -146,3 +146,15 @@ pub(crate) const SAVED_STORES: Ptr = 0x301d40;
 pub(crate) const SAVE_BUFFER: Ptr = 0x981680;
 /// The saved-stream file's next free record (`i32`).
 pub(crate) const SAVE_NEXT: Ptr = 0xa0f850;
+/// The string pool's strings in sorted order (one-based string numbers, `i32`).
+pub(crate) const STRING_ORDER: Ptr = STRING_ENDS + 0x50000;
+/// The strings in the pool (`i32`), then the characters used (`i32` at +4).
+pub(crate) const STRING_COUNT: Ptr = STRING_ENDS + 0x140000;
+/// The open record of the plate outline saves: names (20 characters each, from +0),
+/// turns (`f32` from +0x4ec), first records (`i32` from +0x5e8), mirror flags (`i16` from
+/// +0x6e4) and records taken (`i16` from +0x762), each by entry; then the entries on the
+/// record (+0x7e0), the next record of the chain (+0x7e4), the record held (+0x7e8),
+/// whether it changed (+0x7ec) and the region file's next free record (+0x7f0).
+pub(crate) const OUTLINE_SAVES: Ptr = 0x389500;
+/// The character added to saved outline names (`i32`; none when not positive).
+pub(crate) const NAME_MARK: Ptr = 0x303fa0;
