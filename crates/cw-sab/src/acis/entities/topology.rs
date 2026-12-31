@@ -13,8 +13,8 @@ use super::{failed, invalid};
 use crate::acis::Result;
 
 /// The neutral form of body `body` of `topo`. Loops are re-oriented to have the face on
-/// their left (the kernel's own loop direction is not uniform), every face has
-/// `same_sense`.
+/// their left (the kernel's own loop direction is not uniform) and edges to run along
+/// their curves; a face the kernel marks reversed has `same_sense` false.
 ///
 /// # Errors
 /// A dangling reference or a loop whose side cannot be found.
@@ -32,6 +32,8 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
             let mut faces = Vec::new();
             for &face in &s.faces {
                 let f = topo.face(face).ok_or_else(dangling)?;
+                // Left is found against the surface normal; a reversed face lies on the
+                // right of that.
                 let senses = loop_senses(topo, face)?;
                 let mut loops = Vec::new();
                 for (k, &lp) in f.loops.iter().enumerate() {
@@ -51,7 +53,12 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
                                     vmap.insert(v, x.vertices.len() - 1);
                                     Ok(x.vertices.len() - 1)
                                 };
-                                let (s0, s1) = (vi(e.start)?, vi(e.end)?);
+                                // A reversed edge starts at the high end of its curve.
+                                let (s0, s1) = if e.reversed {
+                                    (vi(e.end)?, vi(e.start)?)
+                                } else {
+                                    (vi(e.start)?, vi(e.end)?)
+                                };
                                 // A pole edge has no curve; the neutral form keeps a
                                 // stand-in line through its vertex.
                                 let curve = match &e.curve {
@@ -76,12 +83,13 @@ pub fn from_topology(topo: &Topology, body: BodyId) -> Result<XBody> {
                                 x.edges.len() - 1
                             }
                         };
+                        let against = topo.edge(co.edge).is_some_and(|e| e.reversed);
                         cs.push(XCoedge {
                             edge: ei,
-                            forward: co.forward,
+                            forward: co.forward != against,
                         });
                     }
-                    if !senses.get(k).copied().unwrap_or(true) {
+                    if senses.get(k).copied().unwrap_or(true) == f.reversed {
                         cs.reverse();
                         for c in &mut cs {
                             c.forward = !c.forward;
