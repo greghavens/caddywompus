@@ -749,10 +749,27 @@ fn stored_counters<'de, D: serde::Deserializer<'de>>(
 /// The values last written to each engine property, kept for the application (keyed
 /// `<engine class>.<property>`) and persisted with the nesting settings.
 pub fn remembered_values() -> std::sync::MutexGuard<'static, BTreeMap<String, f64>> {
-    static VALUES: std::sync::Mutex<BTreeMap<String, f64>> = std::sync::Mutex::new(BTreeMap::new());
-    VALUES
+    remembered_store()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Where [`remembered_values`] are kept.
+type RememberedStore = std::sync::Mutex<BTreeMap<String, f64>>;
+
+#[cfg(not(test))]
+fn remembered_store() -> &'static RememberedStore {
+    static VALUES: RememberedStore = std::sync::Mutex::new(BTreeMap::new());
+    &VALUES
+}
+
+/// Every test, which has a thread of its own, starts with nothing remembered.
+#[cfg(test)]
+fn remembered_store() -> &'static RememberedStore {
+    thread_local! {
+        static VALUES: &'static RememberedStore = Box::leak(Box::default());
+    }
+    VALUES.with(|v| *v)
 }
 
 /// Writes a double property with the engine's no-change rule.
