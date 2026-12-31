@@ -1,13 +1,12 @@
 //! The rest of the SKETCH tab that the sketch layer can do: arcs, the ellipse, the conic,
 //! fit-point and control-point splines, the five slots and text as click tools; the
 //! sketch fillet, the three chamfers, the blend curve, offset, sketch scale, the
-//! 2-tangent and 3-tangent circles and the coincident, collinear and equal constraints
-//! on the selected curves; and Trim and Break as clicks on a curve. Project and
+//! 2-tangent and 3-tangent circles on the selected curves; and Trim and Break as clicks on
+//! a curve. Project and
 //! Intersect bring body edges and the body's section by the sketch plane into the sketch.
 
 use cw_design::geometry::{SketchCurve, SketchPlane};
 use cw_design::sketch_edits::{SketchCurveInput, SketchEdit};
-use cw_design::sketch_geometry::{SketchConstraint, SketchPointRef};
 use eframe::egui;
 
 use crate::modeling::SketchTool;
@@ -15,7 +14,7 @@ use crate::shell::Shell;
 use crate::viewport::ViewRect;
 
 /// The commands this module runs.
-pub const IDS: [&str; 37] = [
+pub const IDS: [&str; 34] = [
     "ArcThreePoint",
     "ArcCenterTwoPoint",
     "ArcTangent",
@@ -39,9 +38,6 @@ pub const IDS: [&str; 37] = [
     "SketchScaleCmd",
     "CircleTanTanRadius",
     "CircleThreeTangent",
-    "ConstraintCoincident",
-    "ConstraintCollinear",
-    "ConstraintEqual",
     "TrimSketchCmd",
     "BreakSketchCmd",
     "ProjectNewCmd",
@@ -457,10 +453,8 @@ fn selects(id: &str) -> &'static str {
         "ChamferSketchEqualDistance"
         | "ChamferSketchDistanceDistance"
         | "ChamferSketchDistanceAngle"
-        | "CircleTanTanRadius"
-        | "ConstraintCollinear" => "two lines",
+        | "CircleTanTanRadius" => "two lines",
         "CircleThreeTangent" => "three lines",
-        "ConstraintCoincident" | "ConstraintEqual" => "two curves",
         "Offset" | "SketchScaleCmd" => "curves",
         "ProjectNewCmd" | "Include3DGeometry" | "ProjectToSurface" => "body edges or faces",
         "IntersectCmd" | "IntersectionCurve" => "bodies or faces",
@@ -648,10 +642,7 @@ impl Shell {
                 session.tool = None;
                 self.click_edit = Some(id);
             }
-            "ConstraintCoincident"
-            | "ConstraintCollinear"
-            | "ConstraintEqual"
-            | "CircleThreeTangent"
+            "CircleThreeTangent"
             | "BlendG1CurveSketchCmd"
             | "ProjectNewCmd"
             | "Include3DGeometry"
@@ -856,7 +847,6 @@ impl Shell {
         enum Do {
             Edit(SketchEdit),
             Curves(Vec<SketchCurveInput>),
-            Constraint(SketchConstraint),
         }
         let pair = || -> Result<[Picked; 2], String> {
             match shapes.as_slice() {
@@ -993,28 +983,6 @@ impl Shell {
                     sweep: std::f64::consts::TAU,
                 }])
             }
-            "ConstraintCoincident" => {
-                let [(i, a), (j, b)] = shapes.as_slice() else {
-                    return Err(want());
-                };
-                let (_, _, sa, sb) = corner_points(a, b).ok_or_else(want)?;
-                let end = |k: usize, start: bool| {
-                    if start {
-                        SketchPointRef::Start(k)
-                    } else {
-                        SketchPointRef::End(k)
-                    }
-                };
-                Do::Constraint(SketchConstraint::CoincidentPoints(end(*i, sa), end(*j, sb)))
-            }
-            "ConstraintCollinear" => match lines.as_slice() {
-                [(i, _), (j, _)] => Do::Constraint(SketchConstraint::Collinear(*i, *j)),
-                _ => return Err(want()),
-            },
-            "ConstraintEqual" => match shapes.as_slice() {
-                [(i, _), (j, _)] => Do::Constraint(SketchConstraint::Equal(*i, *j)),
-                _ => return Err(want()),
-            },
             "ProjectNewCmd" | "Include3DGeometry" | "ProjectToSurface" => {
                 let runs = self.selected_edge_runs();
                 let made = edge_curves(&plane, &runs);
@@ -1069,7 +1037,6 @@ impl Shell {
         match action {
             Do::Edit(edit) => design.edit_sketch(key, edit, &label).map(drop),
             Do::Curves(c) => design.add_sketch_curve_inputs(key, &c, &label).map(drop),
-            Do::Constraint(c) => design.add_sketch_constraint(key, c),
         }
         .map_err(|e| e.message().to_owned())
     }
