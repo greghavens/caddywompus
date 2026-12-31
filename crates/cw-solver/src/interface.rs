@@ -338,6 +338,28 @@ impl SketchSolverInterface {
         })
     }
 
+    /// Drags `body` by `shift` at the sketch tolerance while the rest of the system follows;
+    /// false, with every body where it was, when the constraints do not let it go there.
+    ///
+    /// # Errors
+    /// [`SolverError::InvalidHandle`] for an unknown body.
+    pub fn drag(&mut self, body: usize, shift: Xy) -> Result<bool, SolverError> {
+        let (x, y, angle) = self.pose(body)?;
+        self.system
+            .set_tolerances(SKETCH_SOLVE_TOLERANCE, SKETCH_SOLVE_TOLERANCE);
+        let held = self.system.clone();
+        let moved = self
+            .system
+            .drag(body, (x + shift.0, y + shift.1, angle))
+            .is_ok();
+        if !moved {
+            self.system = held;
+        }
+        let (lin, ang) = SKETCH_RESTORED_TOLERANCES;
+        self.system.set_tolerances(lin, ang);
+        Ok(moved)
+    }
+
     /// The position of `body`'s frame origin and its angle.
     ///
     /// # Errors
