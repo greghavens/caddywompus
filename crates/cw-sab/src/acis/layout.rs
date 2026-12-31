@@ -2,7 +2,7 @@
 //! B-spline data blocks and the enumeration words.
 
 use super::Result;
-use super::model::{Cursor, Field, Tok, bad};
+use super::model::{Cursor, Field, Tok, bad, parse_real};
 
 /// A save version as the header states it (save version divided by 100: 700, 21800, …).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -132,6 +132,29 @@ fn rational_kind(c: &mut Cursor<'_>) -> Result<bool> {
     }
 }
 
+/// Checks, before room is made for them, that the numbers of `points` control points
+/// follow: three each, and a weight when `rational`.
+fn holds_points(c: &Cursor<'_>, points: Option<usize>, rational: bool) -> Result<()> {
+    let needed = points.and_then(|n| n.checked_mul(3 + usize::from(rational)));
+    let mut held = 0;
+    for t in c.rest() {
+        if needed.is_some_and(|n| held >= n) {
+            break;
+        }
+        held += match t {
+            Tok::Pos(_) | Tok::Dir(_) => 3,
+            Tok::Real(_) | Tok::Int(_) => 1,
+            Tok::Word(w) if parse_real(w).is_some() => 1,
+            _ => break,
+        };
+    }
+    if needed.is_some_and(|n| held >= n) {
+        Ok(())
+    } else {
+        Err(bad("B-spline with fewer points than its knots imply"))
+    }
+}
+
 /// Reads a 3D B-spline curve: `nubs|nurbs degree closure knot-count knots… points…`,
 /// each weight after its point.
 ///
@@ -143,6 +166,7 @@ pub fn read_bs3_curve(c: &mut Cursor<'_>) -> Result<Bs3Curve> {
     let closure = c.enumeration(&CLOSURE)?;
     let n = c.int()?;
     let (knots, ncp) = knots(c, n, degree)?;
+    holds_points(c, Some(ncp), rational)?;
     let mut points = Vec::with_capacity(ncp);
     let mut weights = Vec::new();
     for _ in 0..ncp {
@@ -210,12 +234,7 @@ pub fn read_bs3_surface(c: &mut Cursor<'_>) -> Result<Bs3Surface> {
     let (nu, nv) = (c.int()?, c.int()?);
     let (ku, cu) = knots(c, nu, du)?;
     let (kv, cv) = knots(c, nv, dv)?;
-    // Every point takes a token at least.
-    if cu.checked_mul(cv).is_none_or(|n| n > c.rest().len()) {
-        return Err(bad(
-            "B-spline surface with fewer points than its knots imply",
-        ));
-    }
+    holds_points(c, cu.checked_mul(cv), rational)?;
     let mut points = vec![[0.0; 3]; cu * cv];
     let mut weights = if rational {
         vec![1.0; cu * cv]
@@ -482,6 +501,12 @@ mod tests {
         // The first knot's multiplicity.
         toks[11] = w("4000000000000");
         assert!(read_bs3_surface(&mut Cursor::new(&toks, "test")).is_err());
+        // One number for each of the four points, and all but the last weight.
+        let whole = block("both");
+        for kept in [whole.len() - 12, whole.len() - 1] {
+            let e = read_bs3_surface(&mut Cursor::new(&whole[..kept], "test")).unwrap_err();
+            assert!(e.to_string().contains("fewer points"), "{kept}: {e}");
+        }
         // Many plain knots each way state a net the points do not fill.
         let mut toks = [
             "nubs", "1", "1", "open", "open", "none", "none", "3000", "3000",
