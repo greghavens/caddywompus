@@ -353,7 +353,7 @@ fn write_image(path: &Path, image: &Image, alpha: bool) -> Result<(), String> {
     // A JPG file has no transparency.
     let alpha = alpha && !matches!(format, ImageFormat::Jpeg);
     let dib = cw_render::render::queue::image_dib(image, alpha);
-    let bytes = cw_render::render::encode::encode(&dib, format);
+    let bytes = cw_render::render::encode::encode_straight(&dib, format);
     std::fs::write(path, bytes).map_err(|e| e.to_string())
 }
 
