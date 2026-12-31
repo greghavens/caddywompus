@@ -24,6 +24,9 @@ pub(super) struct Selection {
     features: Vec<EntryKey>,
     bodies: Vec<usize>,
     directions: Vec<Direction>,
+    /// The options of the edited pattern the dialog does not show, and its left-out
+    /// copies.
+    held: Option<(BodyPattern, Vec<usize>)>,
 }
 impl Selection {
     pub(super) fn capture(shell: &Shell) -> Self {
@@ -104,7 +107,31 @@ impl Selection {
                 }
             }
         }
+        if picked.directions.is_empty() {
+            picked
+                .directions
+                .extend(
+                    shell
+                        .held_axes()
+                        .into_iter()
+                        .map(|(origin, vector)| Direction {
+                            origin,
+                            vector,
+                            guide: None,
+                        }),
+                );
+        }
+        picked.held = shell.held_pattern();
         picked
+    }
+    /// The copies the edited pattern leaves out, when the new pattern still has them.
+    fn left_out(&self, count: usize) -> Vec<usize> {
+        self.held
+            .iter()
+            .flat_map(|(_, list)| list)
+            .copied()
+            .filter(|i| *i < count)
+            .collect()
     }
     pub(super) fn has_direction(&self, i: usize) -> bool {
         i < self.directions.len()
@@ -133,13 +160,22 @@ impl Selection {
                     let layout = BodyPattern::Reflection {
                         origin: frame.origin,
                         normal,
-                        combine: false,
+                        combine: matches!(
+                            self.held,
+                            Some((BodyPattern::Reflection { combine: true, .. }, _))
+                        ),
                     };
                     let guides = match plane {
                         Some(PlaceOn::Plane(k)) => vec![PatternInput::Construction(k)],
                         _ => Vec::new(),
                     };
-                    design.pattern_bodies_with_guides(&self.bodies, layout, &[], &[], &guides)
+                    design.pattern_bodies_with_guides(
+                        &self.bodies,
+                        layout,
+                        &[],
+                        &self.left_out(2),
+                        &guides,
+                    )
                 } else {
                     design.add_mirror(selected, frame.origin, normal)
                 }
@@ -151,13 +187,23 @@ impl Selection {
                     let layout = BodyPattern::Circular {
                         origin,
                         axis,
-                        symmetric: false,
+                        symmetric: matches!(
+                            self.held,
+                            Some((
+                                BodyPattern::Circular {
+                                    symmetric: true,
+                                    ..
+                                },
+                                _
+                            ))
+                        ),
                     };
+                    let count = pattern_count(design, &[quantity]);
                     design.pattern_bodies_with_guides(
                         &self.bodies,
                         layout,
                         &[quantity.trim(), angle],
-                        &[],
+                        &self.left_out(count),
                         line.guide.as_slice(),
                     )
                 } else {
@@ -178,16 +224,26 @@ impl Selection {
                         .iter()
                         .map_while(|d| d.guide.clone())
                         .collect();
+                    let (spacing, symmetric) = match &self.held {
+                        Some((
+                            BodyPattern::Rectangular {
+                                spacing, symmetric, ..
+                            },
+                            _,
+                        )) => (*spacing, *symmetric),
+                        _ => (false, [false; 2]),
+                    };
                     let layout = BodyPattern::Rectangular {
                         directions,
-                        spacing: false,
-                        symmetric: [false; 2],
+                        spacing,
+                        symmetric,
                     };
+                    let count = pattern_count(design, quantity);
                     design.pattern_bodies_with_guides(
                         &self.bodies,
                         layout,
                         &[u, v, &dx, &dy],
-                        &[],
+                        &self.left_out(count),
                         &guides,
                     )
                 } else {
@@ -198,6 +254,21 @@ impl Selection {
         };
         result.map_err(|e| e.message().to_owned())
     }
+}
+
+/// The elements a pattern with these quantities has.
+fn pattern_count<S: AsRef<str>>(design: &Design, quantities: &[S]) -> usize {
+    quantities
+        .iter()
+        .map(|q| {
+            let n = design
+                .evaluate_expression(q.as_ref().trim(), "")
+                .unwrap_or(0.0);
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let n = n.round().max(0.0) as usize;
+            n
+        })
+        .product()
 }
 
 #[cfg(test)]
