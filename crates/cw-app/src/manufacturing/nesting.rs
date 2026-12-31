@@ -3,7 +3,11 @@
 //! which calculates the chosen studies and nests.
 use super::*;
 use cw_cam::nesting::design_source;
-use cw_cam::nesting::model::{NestingAsset, PackagingEntry, StudyRecord, UNLIMITED_INVENTORY};
+use cw_cam::nesting::model::{
+    NestingAsset, PackagingEntry, StudyRecord, UNLIMITED_INVENTORY, write_double,
+};
+use cw_cam::nesting::settings;
+use std::collections::BTreeMap;
 
 /// Create Nest Study.
 pub(super) const CREATE: &str = "MSFNestPrepareNestCmd";
@@ -50,6 +54,8 @@ pub(super) struct StudyDialog {
     pub(super) bind: bool,
     /// The selected row of the packagings in the study.
     used_row: Option<usize>,
+    /// The inventory cell being typed in: its row and text.
+    inventory_text: Option<(usize, String)>,
 }
 
 /// A study or nest to generate.
@@ -96,6 +102,72 @@ fn flag(ui: &mut egui::Ui, study: &mut StudyRecord, label: &str, name: &str) {
         *value = if on { 1. } else { 0. };
     }
     ui.end_row();
+}
+
+/// Writes each study property the dialog changed through the engine's property writer, so
+/// the value is remembered for the application as the engine remembers every write.
+fn remember_edits(before: &BTreeMap<String, f64>, study: &mut StudyRecord) {
+    let changed: Vec<(String, f64)> = study
+        .props
+        .iter()
+        .filter(|(name, value)| before.get(*name) != Some(*value))
+        .map(|(name, value)| (name.clone(), *value))
+        .collect();
+    for (name, value) in changed {
+        match before.get(&name) {
+            Some(old) => study.props.insert(name.clone(), *old),
+            None => study.props.remove(&name),
+        };
+        write_double(&mut study.props, false, "MAGNestStudy", &name, value);
+    }
+}
+
+/// An inventory cell: the count typed in, or chosen from the recently entered counts, the
+/// cell's own and unlimited. Only digits and the unlimited sign can be typed; the text is
+/// read when the cell is left, and text that is no count leaves the inventory as it was.
+fn inventory_cell(
+    ui: &mut egui::Ui,
+    row: usize,
+    inventory: &mut i32,
+    editing: &mut Option<(usize, String)>,
+) {
+    let shown = if *inventory == UNLIMITED_INVENTORY {
+        settings::UNLIMITED_TEXT.to_string()
+    } else {
+        inventory.to_string()
+    };
+    ui.horizontal(|ui| {
+        let mut text = match editing {
+            Some((r, t)) if *r == row => t.clone(),
+            _ => shown.clone(),
+        };
+        let field = ui.add(
+            egui::TextEdit::singleline(&mut text)
+                .id_salt(("nest inventory text", row))
+                .desired_width(56.),
+        );
+        text.retain(|c| c.is_ascii_digit() || c.to_string() == settings::UNLIMITED_TEXT);
+        if field.lost_focus() {
+            if let Some(v) = settings::accept_quantity(&text) {
+                *inventory = v;
+            }
+            *editing = None;
+        } else if field.has_focus() {
+            *editing = Some((row, text));
+        }
+        egui::ComboBox::from_id_salt(("nest inventory", row))
+            .selected_text("")
+            .width(16.)
+            .show_ui(ui, |ui| {
+                for choice in settings::quantity_choices(*inventory) {
+                    if ui.selectable_label(choice == shown, &choice).clicked()
+                        && let Some(v) = settings::accept_quantity(&choice)
+                    {
+                        *inventory = v;
+                    }
+                }
+            });
+    });
 }
 
 /// A length (mm) as the dialog's tables show it: six significant digits, the whole part
@@ -158,6 +230,7 @@ impl StudyDialog {
             calculate: true,
             bind: true,
             used_row: None,
+            inventory_text: None,
         })
     }
 
@@ -176,6 +249,17 @@ impl StudyDialog {
     }
 
     fn show(&mut self, ui: &mut egui::Ui) {
+        self.show_with(ui, Self::show_tabs);
+    }
+
+    /// Shows the dialog with `tabs`, then writes the properties it changed.
+    fn show_with(&mut self, ui: &mut egui::Ui, tabs: impl FnOnce(&mut Self, &mut egui::Ui)) {
+        let before = self.study.props.clone();
+        tabs(self, ui);
+        remember_edits(&before, &mut self.study);
+    }
+
+    fn show_tabs(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
             for (tab, text) in [
                 (Tab::Study, "Study"),
@@ -356,7 +440,7 @@ impl StudyDialog {
                     ui.strong(head);
                 }
                 ui.end_row();
-                for (i, p) in s.packagings.iter().enumerate() {
+                for (i, p) in s.packagings.iter_mut().enumerate() {
                     if ui
                         .selectable_label(self.used_row == Some(i), &p.name)
                         .clicked()
@@ -366,11 +450,7 @@ impl StudyDialog {
                     ui.label(&p.material_id);
                     ui.label(mm(p.length));
                     ui.label(mm(p.width));
-                    ui.label(if p.inventory == UNLIMITED_INVENTORY {
-                        "∞".to_string()
-                    } else {
-                        p.inventory.to_string()
-                    });
+                    inventory_cell(ui, i, &mut p.inventory, &mut self.inventory_text);
                     if ui.small_button("✕").clicked() {
                         remove = Some(i);
                     }
@@ -447,7 +527,11 @@ impl StudyDialog {
                 let fraction = prop(s, "desiredYield");
                 let mut percent = *fraction * 100.;
                 if ui
-                    .add(egui::DragValue::new(&mut percent).fixed_decimals(2))
+                    .add(
+                        egui::DragValue::new(&mut percent)
+                            .fixed_decimals(2)
+                            .range(0.0..=99.0),
+                    )
                     .changed()
                 {
                     *fraction = percent / 100.;
@@ -666,5 +750,123 @@ mod tests {
         assert_eq!(study.packagings.len(), 1);
         assert_eq!(study.packagings[0].inventory, UNLIMITED_INVENTORY);
         assert!(study.ignored_packagings.is_empty());
+    }
+
+    #[test]
+    fn a_property_the_dialog_changes_is_remembered() {
+        use cw_cam::nesting::model::remembered_values;
+        remembered_values().insert("MAGNestStudy.dialogTestKept".into(), -1.);
+        let mut study = StudyRecord {
+            label: "S".into(),
+            props: BTreeMap::from([
+                ("dialogTestKept".into(), 5.),
+                ("dialogTestChanged".into(), 1.),
+            ]),
+            comment: String::new(),
+            single_job_quantity: true,
+            components: vec![],
+            packagings: vec![],
+            nests: vec![],
+            compute_status: 0,
+            ignored_shapes: vec![],
+            ignored_packagings: vec![],
+        };
+        let before = study.props.clone();
+        study.props.insert("dialogTestChanged".into(), 123.);
+        study.props.insert("dialogTestAdded".into(), 2.);
+        remember_edits(&before, &mut study);
+        assert_eq!(study.props["dialogTestChanged"], 123.);
+        assert_eq!(study.props["dialogTestAdded"], 2.);
+        assert_eq!(study.props["dialogTestKept"], 5.);
+        let remembered = remembered_values();
+        assert_eq!(remembered["MAGNestStudy.dialogTestChanged"], 123.);
+        assert_eq!(remembered["MAGNestStudy.dialogTestAdded"], 2.);
+        // an unchanged value is not written
+        assert_eq!(remembered["MAGNestStudy.dialogTestKept"], -1.);
+    }
+
+    #[test]
+    fn a_property_edited_in_the_dialog_is_remembered() {
+        use cw_cam::nesting::model::remembered_values;
+        let mut dialog = StudyDialog {
+            draft: NestingAsset::default(),
+            study: StudyRecord {
+                label: "S".into(),
+                props: BTreeMap::from([("dialogShowTest".into(), 1.)]),
+                comment: String::new(),
+                single_job_quantity: true,
+                components: vec![],
+                packagings: vec![],
+                nests: vec![],
+                compute_status: 0,
+                ignored_shapes: vec![],
+                ignored_packagings: vec![],
+            },
+            tab: Tab::Study,
+            calculate: true,
+            bind: true,
+            used_row: None,
+            inventory_text: None,
+        };
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            dialog.show_with(ui, |d, _| {
+                d.study.props.insert("dialogShowTest".into(), 9.);
+            });
+        });
+        out.textures_delta.clear();
+        assert_eq!(remembered_values()["MAGNestStudy.dialogShowTest"], 9.);
+        assert_eq!(dialog.study.props["dialogShowTest"], 9.);
+    }
+
+    #[test]
+    fn an_inventory_is_typed_as_a_count_and_read_when_the_cell_is_left() {
+        let ctx = egui::Context::default();
+        let mut inventory = UNLIMITED_INVENTORY;
+        let mut editing = None;
+        let frame = |events: Vec<egui::Event>, inventory: &mut i32, editing: &mut _| {
+            let input = egui::RawInput {
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| inventory_cell(ui, 0, inventory, editing));
+            out.textures_delta.clear();
+        };
+        frame(vec![], &mut inventory, &mut editing);
+        // Tab moves the focus to the cell's text, its first widget
+        let tab = egui::Event::Key {
+            key: egui::Key::Tab,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![tab], &mut inventory, &mut editing);
+        frame(vec![], &mut inventory, &mut editing);
+        let id = ctx.memory(|m| m.focused()).expect("the text has the focus");
+        // select the unlimited sign and type over it; letters are dropped
+        let all = egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::COMMAND,
+        };
+        frame(
+            vec![all, egui::Event::Text("1x2".into())],
+            &mut inventory,
+            &mut editing,
+        );
+        assert_eq!(editing, Some((0, "12".to_string())));
+        assert_eq!(inventory, UNLIMITED_INVENTORY);
+        ctx.memory_mut(|m| m.surrender_focus(id));
+        frame(vec![], &mut inventory, &mut editing);
+        frame(vec![], &mut inventory, &mut editing);
+        assert_eq!(inventory, 12);
+        assert_eq!(editing, None);
+        assert_eq!(
+            settings::quantity_mru().first().map(String::as_str),
+            Some("12")
+        );
     }
 }
