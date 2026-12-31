@@ -613,7 +613,7 @@ impl Shell {
         match id {
             "SketchAutoConstrainAndFinish" => {
                 // The sketch layer adds no constraints by itself, so the sketch finishes.
-                self.sketch = None;
+                self.finish_sketch();
                 return true;
             }
             "FitCurvesToSectionCommand" | "SketchIsoparametricCurve" | "SpunProfileCmd" => {
