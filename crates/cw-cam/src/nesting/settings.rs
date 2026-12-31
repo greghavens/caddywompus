@@ -1,6 +1,6 @@
 //! Nesting settings kept for the application across sessions: the values last written to
-//! each engine property and the inventory quantities last entered in a study's packaging
-//! table.
+//! each engine property, the inventory quantities last entered in a study's packaging
+//! table and the folder a sheet was last exported to.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -19,6 +19,12 @@ const QUANTITY_MRU_SIZE: usize = 3;
 pub fn quantity_mru() -> MutexGuard<'static, Vec<String>> {
     static MRU: Mutex<Vec<String>> = Mutex::new(Vec::new());
     MRU.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The folder a sheet was last exported to (`None`: none yet).
+pub fn last_export_folder() -> MutexGuard<'static, Option<PathBuf>> {
+    static FOLDER: Mutex<Option<PathBuf>> = Mutex::new(None);
+    FOLDER.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The choices an inventory cell offers: the recently entered quantities that read as
@@ -137,6 +143,8 @@ struct Stored {
     values: std::collections::BTreeMap<String, f64>,
     #[serde(default, rename = "nestStudyQuantityMRU")]
     quantity_mru: Vec<String>,
+    #[serde(default, rename = "lastExportedDir")]
+    last_export_folder: Option<PathBuf>,
 }
 
 fn read(path: &Path) -> Stored {
@@ -178,8 +186,8 @@ pub fn persist() {
 }
 
 /// Takes the settings stored at `path` (a missing or unreadable file holds none): each
-/// stored value not already written in this session, and the stored quantities when none
-/// have been entered yet.
+/// stored value not already written in this session, the stored quantities when none have
+/// been entered yet, and the stored export folder when nothing has been exported yet.
 pub fn load(path: &Path) {
     let stored = read(path);
     let mut values = remembered_values();
@@ -191,6 +199,10 @@ pub fn load(path: &Path) {
     if mru.is_empty() {
         *mru = stored.quantity_mru;
     }
+    let mut folder = last_export_folder();
+    if folder.is_none() {
+        *folder = stored.last_export_folder;
+    }
 }
 
 /// Stores the settings at `path`, creating its folder.
@@ -201,6 +213,7 @@ pub fn save(path: &Path) -> std::io::Result<()> {
     let stored = Stored {
         values: remembered_values().clone(),
         quantity_mru: quantity_mru().clone(),
+        last_export_folder: last_export_folder().clone(),
     };
     write(path, &stored)
 }
@@ -295,10 +308,12 @@ mod tests {
             .values
             .insert("MAGNestStudy.maxRunTime".into(), 123.0);
         stored.quantity_mru = vec!["4".into()];
+        stored.last_export_folder = Some(dir.clone());
         write(&path, &stored).unwrap();
         let back = read(&path);
         assert_eq!(back.values["MAGNestStudy.maxRunTime"], 123.0);
         assert_eq!(back.quantity_mru, ["4"]);
+        assert_eq!(back.last_export_folder.as_ref(), Some(&dir));
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("nestStudyQuantityMRU"));
         // a missing or unreadable file reads as empty
