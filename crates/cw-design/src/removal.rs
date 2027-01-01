@@ -129,6 +129,18 @@ impl FeatureGeometry {
 }
 
 impl State {
+    /// Whether a transaction gives a feature bodies without a record of them.
+    pub(crate) fn lacks_bodies(ops: &[Op]) -> bool {
+        let given = |g: &FeatureGeometry| !g.body_slots().is_empty();
+        let named = |op: &&Op| match op {
+            Op::AttachGeometry(g) | Op::RedefineFeature { spec: Some(g), .. } => given(g),
+            Op::SetBoss { spec, .. } => given(spec),
+            _ => false,
+        };
+        let recorded = |op: &&Op| matches!(op, Op::BodiesGiven { .. });
+        ops.iter().filter(named).count() > ops.iter().filter(recorded).count()
+    }
+
     /// Whether an operation leaves the bodies that features were given before at their
     /// places, or is of a kind that has nothing to do with them.
     pub(crate) fn leaves_bodies(&self, op: &Op) -> bool {
@@ -137,13 +149,10 @@ impl State {
                 use crate::sketch_geometry::SketchOp as S;
                 match o.changed_sketch() {
                     Some(sketch) => !self.deps.iter().any(|d| d.supplier == sketch),
+                    // Opening and closing one rolls the timeline.
                     None => matches!(
                         o,
-                        S::Point { .. }
-                            | S::ProfileInput { .. }
-                            | S::Open { .. }
-                            | S::Close
-                            | S::SetFixed { .. }
+                        S::Point { .. } | S::ProfileInput { .. } | S::SetFixed { .. }
                     ),
                 }
             }
@@ -932,5 +941,52 @@ mod tests {
         assert_ne!(changed, [bent]);
         let again = Design::from_history(*d.seed(), d.history().to_vec()).unwrap();
         assert_eq!(volumes(&again), changed);
+    }
+
+    #[test]
+    fn finishing_a_sketch_settles_the_places_after_it() {
+        let mut d = Design::new_parametric();
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0.0, 0.0], [2.0, 2.0])
+            .unwrap();
+        d.add_extrude_simple(sketch, 0, "1 cm", 3).unwrap();
+        for x in ["3 cm", "4 cm"] {
+            d.add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &[x, "2 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+        }
+        let moved = d
+            .translate_bodies(&[1], ["9 cm", "0 cm", "0 cm"], true)
+            .unwrap();
+        let place = |d: &Design| match d.feature_geometry(moved).unwrap() {
+            Some(FeatureGeometry::TranslateBodies { bodies, .. }) => bodies,
+            _ => panic!("a translation"),
+        };
+        assert_eq!(place(&d), [1]);
+        d.edit_sketch_entry(sketch).unwrap();
+        d.set_sketch_curve_construction(sketch, 0, true).unwrap();
+        d.finish_sketch().unwrap();
+        assert_eq!(volumes(&d), [6.0, 8.0]);
+        assert_eq!(place(&d), [0]);
+    }
+
+    #[test]
+    fn an_older_feature_that_undo_brings_back_has_its_bodies() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        d.set_entry_suppressed(keys[0], true).unwrap();
+        let moved = d
+            .translate_bodies(&[1], ["9 cm", "0 cm", "0 cm"], true)
+            .unwrap();
+        assert!(d.delete_object(moved).unwrap());
+        let mut old = older(&d);
+        assert!(old.undo().unwrap());
+        let key = |d: &Design, i: usize| d.timeline_item(i).unwrap().unwrap();
+        let (first, second) = (key(&old, 0), key(&old, 1));
+        old.set_entry_suppressed(first, false).unwrap();
+        assert_eq!(old.deletion_dependents(&[second]).unwrap(), []);
     }
 }
