@@ -285,6 +285,7 @@ impl Design {
 
     /// Moves the marker to the end and lets nothing be suppressed; the entries that were.
     fn show_all(&mut self) -> DesignResult<Vec<u64>> {
+        self.commit_records("delete")?;
         self.move_marker(self.state.entries.len())?;
         let suppressed: Vec<u64> = (self.state.entries.iter())
             .filter(|e| e.suppressed)
@@ -1123,5 +1124,82 @@ mod tests {
         old.set_sketch_curve_construction(sketch, 0, false).unwrap();
         assert_eq!(volumes(&old), [8.0]);
         assert_eq!(keys.len(), 3);
+    }
+
+    /// Four bodies, the first and the last of rectangles, with the second and the last moved;
+    /// then neither rectangle is there, so the move has the third at its first place.
+    fn moved_then_unbuilt() -> Design {
+        let mut d = Design::new_parametric();
+        let rectangle = |d: &mut Design, x: f64| {
+            let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+            d.add_sketch_two_point_rectangle(sketch, [x, 0.0], [x + 1.0, 1.0])
+                .unwrap();
+            d.add_extrude_simple(sketch, 0, "1 cm", 3).unwrap();
+            sketch
+        };
+        let first = rectangle(&mut d, 0.0);
+        for x in ["3 cm", "4 cm"] {
+            d.add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &[x, "2 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+        }
+        let last = rectangle(&mut d, 20.0);
+        d.translate_bodies(&[1, 3], ["9 cm", "0 cm", "0 cm"], true)
+            .unwrap();
+        for sketch in [first, last] {
+            d.set_sketch_curve_construction(sketch, 0, true).unwrap();
+        }
+        older(&d)
+    }
+
+    #[test]
+    fn an_older_move_that_misses_a_body_does_not_go_with_another() {
+        let key = |d: &Design, i: usize| d.timeline_item(i).unwrap().unwrap();
+        let mut old = moved_then_unbuilt();
+        let history = old.history().to_vec();
+        let (second, third, moved) = (key(&old, 2), key(&old, 3), key(&old, 6));
+        assert_eq!(old.deletion_dependents(&[third]).unwrap(), []);
+        assert_eq!(old.deletion_dependents(&[second]).unwrap(), [moved]);
+        // asking changes nothing
+        assert_eq!(old.history(), history);
+        assert!(old.delete_object(third).unwrap());
+        assert_eq!(key(&old, 5), moved);
+        assert_eq!(volumes(&old), [6.0]);
+        // with the last body back the move has both of those it was given
+        let last = key(&old, 3);
+        old.set_sketch_curve_construction(last, 0, false).unwrap();
+        let right = |d: &Design| {
+            let bodies = d.solid_bodies();
+            bodies
+                .iter()
+                .map(|b| b.bounding_box().max.x)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(volumes(&old), [6.0, 1.0]);
+        assert!(right(&old)[0] > 8.0 && right(&old)[1] > 29.0);
+        let again = Design::from_history(*old.seed(), old.history().to_vec()).unwrap();
+        assert_eq!(right(&again), right(&old));
+        assert!(old.undo().unwrap() && old.undo().unwrap());
+        assert_eq!(old.history(), history);
+    }
+
+    #[test]
+    fn an_older_split_that_misses_its_body_is_not_taken_for_one_of_another() {
+        let (mut d, _) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0.0, 0.0], [1.0, 1.0])
+            .unwrap();
+        d.add_extrude_simple(sketch, 0, "1 cm", 3).unwrap();
+        d.add_split_body(3, [0.5, 0.0, 0.0], [1.0, 0.0, 0.0])
+            .unwrap();
+        d.set_sketch_curve_construction(sketch, 0, true).unwrap();
+        let mut old = older(&d);
+        for key in old.solid_body_keys().into_values().collect::<Vec<_>>() {
+            assert!(!old.bodies_are_split(&[key]).unwrap());
+        }
     }
 }
