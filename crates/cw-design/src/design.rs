@@ -299,9 +299,10 @@ impl Design {
     /// Records the bodies of the features just made or given others.
     fn record_given(&mut self) -> DesignResult<Vec<Op>> {
         let mut ops = Vec::new();
-        for entry in std::mem::take(&mut self.state.ungiven) {
-            let bodies = self.state.bodies_by_place(entry);
-            if !bodies.is_empty() {
+        for entry in self.state.ungiven.clone() {
+            if !self.state.names_bodies(entry) {
+                self.state.ungiven.remove(&entry);
+            } else if let Some(bodies) = self.state.bodies_by_place(entry) {
                 ops.push(Op::BodiesGiven { entry, bodies });
             }
         }
@@ -330,27 +331,59 @@ impl Design {
     pub(crate) fn record_missing_bodies(&mut self) -> DesignResult<()> {
         // Also for a feature that is gone by now and comes back when that is undone.
         if (self.journal.iter()).any(|t| State::lacks_bodies(&t.ops)) {
-            self.replay(true)?;
+            self.add_missing_bodies()?;
+            self.rebuild()?;
         }
         self.state.ungiven.clear();
+        Ok(())
+    }
+
+    /// Goes through the history and adds the bodies of each feature that was given some
+    /// without a record, right after the operation that gave them: later ones of the same
+    /// transaction may roll the timeline or change what comes before the feature.
+    fn add_missing_bodies(&mut self) -> DesignResult<()> {
+        let mut state = State::new(self.state.uid, &self.seed);
+        state.sketches.replaying = true;
+        let mut sink = Vec::new();
+        for t in &mut self.journal {
+            let lacks = State::lacks_bodies(&t.ops);
+            let mut ops = Vec::with_capacity(t.ops.len());
+            for op in std::mem::take(&mut t.ops) {
+                state.apply(&op)?;
+                ops.push(op);
+                if !lacks {
+                    continue;
+                }
+                for entry in state.ungiven.clone() {
+                    if !state.names_bodies(entry) {
+                        state.ungiven.remove(&entry);
+                        continue;
+                    }
+                    // What comes before it has to be known; what follows may not be yet.
+                    let _ = compute_minimum(&mut state, self.computer.as_mut(), &mut sink);
+                    if let Some(bodies) = state.bodies_by_place(entry) {
+                        let op = Op::BodiesGiven { entry, bodies };
+                        state.apply(&op)?;
+                        ops.push(op);
+                    }
+                }
+            }
+            t.ops = ops;
+            compute_minimum(&mut state, self.computer.as_mut(), &mut sink)?;
+            sink.clear();
+        }
         Ok(())
     }
 
     /// Rebuilds the state from the seed and the history: each transaction is applied and
     /// followed by its recompute, exactly as when it was committed.
     fn rebuild(&mut self) -> DesignResult<()> {
-        self.replay(false)
-    }
-
-    /// As [`Self::rebuild`]; with `record` the bodies of features that have no record are
-    /// added to the history on the way.
-    fn replay(&mut self, record: bool) -> DesignResult<()> {
         let mut state = State::new(self.state.uid, &self.seed);
         state.root_name.clone_from(&self.state.root_name);
         let root_id = self.root_id();
         let mut sink = Vec::new();
         state.sketches.replaying = true;
-        for t in &mut self.journal {
+        for t in &self.journal {
             for op in &t.ops {
                 state.apply(op).map_err(|e| {
                     DesignError::internal(format!(
@@ -363,16 +396,6 @@ impl Design {
             compute_minimum(&mut state, self.computer.as_mut(), &mut sink).map_err(|e| {
                 DesignError::internal(format!("history recompute failed: {}", e.message()))
             })?;
-            if record {
-                for entry in std::mem::take(&mut state.ungiven) {
-                    let bodies = state.bodies_by_place(entry);
-                    if !bodies.is_empty() {
-                        let op = Op::BodiesGiven { entry, bodies };
-                        state.apply(&op)?;
-                        t.ops.push(op);
-                    }
-                }
-            }
             sink.clear();
         }
         state.sketches.replaying = false;
