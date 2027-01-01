@@ -1066,12 +1066,12 @@ mod tests {
         d.add_shell(1, &[], "1 mm").unwrap();
         d.set_entry_suppressed(keys[0], false).unwrap();
         d.set_design_type(crate::DesignType::Direct).unwrap();
-        let mut old = older(&d);
         // Saved with the shell on the body at its place, whichever it was made on.
-        let saved = volumes(&old);
+        let saved = volumes(&older(&d));
         assert!(saved[1] < 6.0);
-        let history = old.history().to_vec();
-        for steps in 1..=3 {
+        let history = older(&d).history().to_vec();
+        for steps in 1..=5 {
+            let mut old = older(&d);
             for _ in 0..steps {
                 assert!(old.undo().unwrap());
             }
@@ -1079,8 +1079,9 @@ mod tests {
                 assert!(old.redo().unwrap());
             }
             assert_eq!(volumes(&old), saved);
+            assert_eq!(old.history(), history);
         }
-        assert_eq!(old.history().len(), history.len());
+        let mut old = older(&d);
         // A feature keeps the body it is seen on from the first change.
         assert!(old.undo().unwrap());
         let first = old.timeline_item(0).unwrap().unwrap();
@@ -1100,5 +1101,27 @@ mod tests {
         old.move_to_end().unwrap();
         assert_eq!(volumes(&old), [shelled, 8.0]);
         assert_eq!(old.timeline_count().unwrap(), keys.len() + 1);
+    }
+
+    #[test]
+    fn an_older_remove_that_misses_a_body_still_knows_it() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_two_point_rectangle(sketch, [0.0, 0.0], [1.0, 1.0])
+            .unwrap();
+        d.add_extrude_simple(sketch, 0, "1 cm", 3).unwrap();
+        d.add_remove_bodies(&[1, 3]).unwrap();
+        d.set_sketch_curve_construction(sketch, 0, true).unwrap();
+        let mut old = older(&d);
+        assert_eq!(volumes(&old), [4.0, 8.0]);
+        let first = old.timeline_item(0).unwrap().unwrap();
+        assert_eq!(old.deletion_dependents(&[first]).unwrap(), []);
+        assert!(old.delete_object(first).unwrap());
+        assert_eq!(volumes(&old), [8.0]);
+        // the rectangle comes back, and its body is still one of those removed
+        let sketch = old.timeline_item(2).unwrap().unwrap();
+        old.set_sketch_curve_construction(sketch, 0, false).unwrap();
+        assert_eq!(volumes(&old), [8.0]);
+        assert_eq!(keys.len(), 3);
     }
 }
