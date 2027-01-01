@@ -67,7 +67,10 @@ impl Product {
         let Some(target) = rfd::FileDialog::new().pick_folder() else {
             return Ok(None);
         };
-        let files = self.write_job(output, job.as_deref(), &target)?;
+        let (_, files) = crate::saving::fill(&target, &mut confirm, |folder| {
+            self.write_job(output, job.as_deref(), folder)
+        })
+        .map_err(AppError::failed)?;
         Ok(Some(format!(
             "{} outputs · {}",
             files.len(),
@@ -96,8 +99,10 @@ impl Product {
                 .set_file_name("circuit.pdf")
                 .save_file()
         {
-            let dest = path.with_extension("pdf");
-            self.pdf(&dest)?;
+            let ((), dest) = Target::from(path)
+                .renamed(|p| p.with_extension("pdf"))
+                .write(&mut confirm, |p| self.pdf(p))
+                .map_err(AppError::failed)?;
             self.ui.notice = format!("Exported {}", dest.display());
         }
         if let Some(action) = action
