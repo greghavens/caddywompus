@@ -679,6 +679,11 @@ pub fn pick_face(
     ))
 }
 
+/// The selected axes and directions: point and direction.
+pub(crate) fn selected_axes(shell: &Shell) -> Vec<([f64; 3], [f64; 3])> {
+    patterns::selected_axes(shell)
+}
+
 impl Shell {
     /// The meshes of the active design's solid bodies, rebuilt only when the bodies change.
     /// The meshes of the active design's bodies placed in the design: each body at each
@@ -1356,8 +1361,8 @@ impl Shell {
             .map(PlaceOn::Face)
     }
 
-    /// The selected construction axis: (origin, direction).
-    pub(crate) fn selected_axis(&self) -> Option<([f64; 3], [f64; 3])> {
+    /// The selected axis: a construction axis, a straight edge or a sketch line.
+    pub(crate) fn selected_axis(&self) -> Option<cw_design::RevolveAxisInput> {
         patterns::selected_axis(self)
     }
 
