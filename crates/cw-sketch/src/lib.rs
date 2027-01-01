@@ -36,6 +36,7 @@ pub mod spun_profile;
 pub mod support;
 pub mod svg_import;
 pub mod text;
+mod touch;
 mod trim;
 
 pub use auto_constrain::{
