@@ -1862,6 +1862,48 @@ mod tests {
             }
             assert!(found > 0, "{kind}");
         }
+        // Geometry of every kind the assembly holds, cut off from its component.
+        let mut scan = design();
+        let mesh = |b: &BodyGeometry| match b {
+            BodyGeometry::Brep(b) => {
+                let s = TessellationSettings::mesh_export_defaults();
+                BodyGeometry::Mesh(crate::tess::tessellate_body(b, &s).unwrap())
+            }
+            other => other.clone(),
+        };
+        let scanned = mesh(&scan.components[1].bodies[0].geometry);
+        scan.components[1].bodies[0].geometry = scanned;
+        scan.components[1]
+            .sketches
+            .push(crate::neutron::DesignSketch {
+                name: "Line".into(),
+                transform: Matrix4::IDENTITY,
+                curves: vec![cw_geom::Curve3D::Line(
+                    cw_geom::Line3D::create(Point3::ORIGIN, Point3::new(1.0, 2.0, 3.0)).unwrap(),
+                )],
+                points: Vec::new(),
+                visible: true,
+            });
+        let drawn = Preferences {
+            export_sketches_enabled: true,
+            ..Preferences::default()
+        };
+        for save in [None, Some(&StepSaveOptions::default())] {
+            export_step(&scan, &p, save, &drawn).unwrap();
+            let text = std::fs::read_to_string(&p).unwrap();
+            let (_, missing) = read_brep_file_reported(&p, ImportMode::Open, &prefs).unwrap();
+            assert!(missing.is_empty(), "{missing:?}");
+            let mut cut = 0;
+            for line in text.lines().filter(|l| {
+                l.contains("REPRESENTATION_RELATIONSHIP('") || l.contains("=TESSELLATED_SHAPE_REP")
+            }) {
+                cut += 1;
+                std::fs::write(&p, text.replacen(&format!("{line}\n"), "", 1)).unwrap();
+                let (_, missing) = read_brep_file_reported(&p, ImportMode::Open, &prefs).unwrap();
+                assert!(!missing.is_empty(), "{line}");
+            }
+            assert!(cut >= 4, "{text}");
+        }
         // The same for a surface of an IGES file.
         let p = dir.join("a.igs");
         export_iges(&design(), &p, &prefs).unwrap();
