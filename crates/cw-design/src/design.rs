@@ -349,6 +349,9 @@ impl Design {
             let lacks = State::lacks_bodies(&t.ops);
             let mut ops = Vec::with_capacity(t.ops.len());
             for op in std::mem::take(&mut t.ops) {
+                if lacks && op.gives_nothing() {
+                    continue;
+                }
                 state.apply(&op)?;
                 ops.push(op);
                 if !lacks {
