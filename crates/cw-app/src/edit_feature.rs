@@ -37,10 +37,17 @@ pub const IDS: [&str; 6] = [
 enum Stored {
     /// A plane, or the place and outward normal of a face.
     Plane(SketchPlane),
-    /// An axis or direction.
-    Axis([f64; 3], [f64; 3]),
     /// A point.
     Point([f64; 3]),
+}
+
+/// An axis or direction input of the edited feature.
+#[derive(Clone, Debug)]
+pub(crate) struct AxisInput {
+    /// The selection that shows it, when there is one.
+    pub(crate) pick: Option<Selection>,
+    /// The point and direction the feature stores, when it stores no link.
+    pub(crate) stored: Option<([f64; 3], [f64; 3])>,
 }
 
 /// The feature edit the open dialog belongs to.
@@ -54,8 +61,8 @@ pub(crate) struct EditSession {
     keep: Vec<String>,
     /// A plane input stored by its coordinates.
     plane: Option<SketchPlane>,
-    /// Axis or direction inputs stored by their coordinates: point and direction.
-    axes: Vec<([f64; 3], [f64; 3])>,
+    /// The axis or direction inputs, in order.
+    axes: Vec<AxisInput>,
     /// A point input stored by its coordinates.
     point: Option<[f64; 3]>,
     /// The selections shown for inputs the feature stores by coordinates, with those.
@@ -64,6 +71,8 @@ pub(crate) struct EditSession {
     picks: Vec<Selection>,
     /// The fields a body dialog was filled with.
     body_dialog: Option<BodyDialog>,
+    /// The transform of a stored move.
+    matrix: Option<[f64; 16]>,
     /// The pattern's options and left-out copies the dialog does not show.
     pattern: Option<(BodyPattern, Vec<usize>)>,
 }
@@ -188,6 +197,7 @@ impl EditSession {
             axes: Vec::new(),
             point: None,
             stored: Vec::new(),
+            matrix: None,
             picks: Vec::new(),
             body_dialog: None,
             pattern: None,
@@ -525,14 +535,14 @@ impl Shell {
                 let mut picks = bodies(inputs, seeds)?;
                 // What a link names is shown, never something else that lies there; one
                 // whose entity is gone is to be picked again.
-                let guided = self.guide_picks(guides.len()).unwrap_or_default();
+                let guided = self.guide_picks(guides.len());
                 match layout {
                     BodyPattern::Circular { origin, axis, .. } => {
                         self.circular_dialog(inputs);
                         picks.extend(if guides.is_empty() {
                             self.axis_picks(&[(Some(*origin), *axis)])
                         } else {
-                            guided
+                            self.link_picks(guided)
                         });
                     }
                     BodyPattern::Rectangular { directions, .. } => {
@@ -544,7 +554,7 @@ impl Shell {
                             .collect();
                         // The links are those of the first directions.
                         let linked = guides.len().min(used.len());
-                        picks.extend(guided);
+                        picks.extend(self.link_picks(guided));
                         if linked < used.len() {
                             picks.extend(self.axis_picks(&used[linked..]));
                         }
@@ -556,7 +566,7 @@ impl Shell {
                                 self.hold_plane(SketchPlane::from_normal(*origin, *normal))
                             }));
                         } else {
-                            picks.extend(guided);
+                            picks.extend(guided.into_iter().flatten());
                         }
                     }
                 }
@@ -579,7 +589,10 @@ impl Shell {
                 });
                 let mut picks = vec![profile_pick(entry(self, *sketch)?, *profile)];
                 match line {
-                    Some((k, i)) => picks.push(curve_pick(entry(self, *k)?, *i)),
+                    Some((k, i)) => {
+                        let line = curve_pick(entry(self, *k)?, *i);
+                        picks.extend(self.link_picks(vec![Some(line)]));
+                    }
                     None => picks.extend(self.axis_picks(&[(Some(*origin), *axis)])),
                 }
                 Ok(picks)
@@ -661,7 +674,10 @@ impl Shell {
                 });
                 let mut picks = bodies(inputs, moved)?;
                 match line {
-                    Some((k, i)) => picks.push(curve_pick(entry(self, *k)?, *i)),
+                    Some((k, i)) => {
+                        let line = curve_pick(entry(self, *k)?, *i);
+                        picks.extend(self.link_picks(vec![Some(line)]));
+                    }
                     None => picks.extend(self.axis_picks(&[(Some(*origin), *axis)])),
                 }
                 Ok(picks)
@@ -687,6 +703,9 @@ impl Shell {
                 let mut picks = bodies(inputs, moved)?;
                 if let Some((o, d)) = axis {
                     picks.extend(self.axis_picks(&[(Some(o), d)]));
+                }
+                if let Some(session) = self.feature_edit.as_mut() {
+                    session.matrix = Some(*matrix);
                 }
                 Ok(picks)
             }
@@ -803,14 +822,6 @@ impl Shell {
         }
     }
 
-    /// The axis or direction a selection stands for.
-    pub(crate) fn stored_axis(&self, pick: &Selection) -> Option<([f64; 3], [f64; 3])> {
-        match self.stored(pick)? {
-            Stored::Axis(o, d) => Some((o, d)),
-            _ => None,
-        }
-    }
-
     /// The point a selection stands for.
     pub(crate) fn stored_point(&self, pick: &Selection) -> Option<[f64; 3]> {
         match self.stored(pick)? {
@@ -891,40 +902,50 @@ impl Shell {
         })
     }
 
-    /// The entities a pattern's associative inputs name, when all of them are there.
-    fn guide_picks(&self, count: usize) -> Option<Vec<Selection>> {
-        let session = self.feature_edit.as_ref()?;
-        let design = self.app.documents.active()?.design();
-        (0..count)
-            .map(|i| match design.pattern_input(session.entry, i).ok()?? {
-                PatternInput::Line(k, j) => Some(curve_pick(k, j)),
+    /// The entity each of a pattern's associative inputs names, when it is there.
+    fn guide_picks(&self, count: usize) -> Vec<Option<Selection>> {
+        let found = |i: usize| {
+            let session = self.feature_edit.as_ref()?;
+            let design = self.app.documents.active()?.design();
+            Some(match design.pattern_input(session.entry, i).ok()?? {
+                PatternInput::Line(k, j) => curve_pick(k, j),
                 PatternInput::Construction(k) => {
-                    Some(Selection::new(viewport::construction_entity(&k), None))
+                    Selection::new(viewport::construction_entity(&k), None)
                 }
             })
-            .collect()
+        };
+        (0..count).map(found).collect()
     }
 
-    /// The axes, sketch lines or straight edges with these points and directions; when one
-    /// of them is not there, all of them stay in use as they are stored.
+    /// The construction axes, sketch lines or straight edges with these points and
+    /// directions. Each input stays in use as it is stored, whether one is there or not.
     fn axis_picks(&mut self, axes: &[(Option<[f64; 3]>, [f64; 3])]) -> Vec<Selection> {
-        if let Some(found) = self.find_axes(axes) {
-            return found
-                .into_iter()
-                .zip(axes)
-                .filter_map(|((at, pick), (origin, direction))| {
-                    let stored = Stored::Axis(origin.unwrap_or(at), *direction);
-                    self.show_stored(Some(pick), Some(stored))
-                })
-                .collect();
+        let found = self.find_axes(axes);
+        let mut picks = Vec::new();
+        for ((origin, direction), found) in axes.iter().zip(found) {
+            let at = origin
+                .or(found.as_ref().map(|(at, _)| *at))
+                .unwrap_or_default();
+            let pick = found.map(|(_, pick)| pick);
+            picks.extend(pick.clone());
+            self.note_axis(pick, Some((at, *direction)));
         }
+        picks
+    }
+
+    fn note_axis(&mut self, pick: Option<Selection>, stored: Option<([f64; 3], [f64; 3])>) {
         if let Some(session) = self.feature_edit.as_mut() {
-            session.axes = axes
-                .iter()
-                .map(|(o, d)| (o.unwrap_or([0.0; 3]), *d))
-                .collect();
+            session.axes.push(AxisInput { pick, stored });
         }
-        Vec::new()
+    }
+
+    /// The selections of the axis inputs that are links; one whose entity is gone has none
+    /// and is to be picked again.
+    fn link_picks(&mut self, links: Vec<Option<Selection>>) -> Vec<Selection> {
+        for link in &links {
+            self.note_axis(link.clone(), None);
+        }
+        links.into_iter().flatten().collect()
     }
 
     /// Where the lines with these points and directions start, and their selections.
@@ -932,9 +953,12 @@ impl Shell {
     fn find_axes(
         &self,
         axes: &[(Option<[f64; 3]>, [f64; 3])],
-    ) -> Option<Vec<([f64; 3], Selection)>> {
+    ) -> Vec<Option<([f64; 3], Selection)>> {
         use cw_design::construction::{ConstructionEntity, CurveGeometry};
-        let design = self.app.documents.active()?.design();
+        let Some(doc) = self.app.documents.active() else {
+            return vec![None; axes.len()];
+        };
+        let design = doc.design();
         let mut lines: Vec<([f64; 3], [f64; 3], Selection)> = Vec::new();
         for p in viewport::construction_scene(design) {
             if let Source::Construction(k) = &p.source
@@ -986,11 +1010,35 @@ impl Shell {
         self.edit_session()?.plane
     }
 
-    /// The axes or directions the edited feature uses while no others are selected.
-    pub(crate) fn held_axes(&self) -> Vec<([f64; 3], [f64; 3])> {
+    /// The axis or direction inputs of the edited feature, in order.
+    pub(crate) fn axis_inputs(&self) -> Vec<AxisInput> {
         self.edit_session()
             .map(|s| s.axes.clone())
             .unwrap_or_default()
+    }
+
+    /// The transform of the edited move while the fields and the axis that show it are as
+    /// Edit Feature filled them.
+    pub(crate) fn held_move(&self, dialog: &BodyDialog) -> Option<[f64; 16]> {
+        let session = self.edit_session()?;
+        let fields = |d: &BodyDialog| match d {
+            BodyDialog::Move {
+                kind,
+                distance,
+                angle,
+                ..
+            } => Some((*kind, distance.clone(), angle.clone())),
+            _ => None,
+        };
+        let same = fields(session.body_dialog.as_ref()?)? == fields(dialog)?;
+        let axes = crate::modeling::selected_axes(self);
+        let kept = session.axes.len() == axes.len()
+            && session
+                .axes
+                .iter()
+                .zip(&axes)
+                .all(|(a, (o, d))| a.stored == Some((*o, *d)));
+        session.matrix.filter(|_| same && kept)
     }
 
     /// The point the edited feature uses while no other one is selected.
@@ -1014,16 +1062,6 @@ impl Shell {
                     .documents
                     .active()
                     .is_some_and(|d| d.selection.iter().eq(s.picks.iter()))
-        })
-    }
-
-    /// Whether the selection is the one Edit Feature made.
-    pub(crate) fn has_edited_picks(&self) -> bool {
-        self.edit_session().is_some_and(|s| {
-            self.app
-                .documents
-                .active()
-                .is_some_and(|d| d.selection.iter().eq(s.picks.iter()))
         })
     }
 
@@ -1576,7 +1614,9 @@ mod tests {
         assert!(ui.feature_edit.is_some(), "{name}: {}", ui.status);
         let session = ui.feature_edit.clone().unwrap();
         assert_eq!(
-            session.plane.is_none() && session.axes.is_empty() && session.point.is_none(),
+            session.plane.is_none()
+                && session.axes.iter().all(|a| a.pick.is_some())
+                && session.point.is_none(),
             linked,
             "{name}: {session:?}"
         );
@@ -2068,6 +2108,411 @@ mod tests {
                 cw_design::HealthState::HealthyFeatureHealthState
             );
         }
+    }
+
+    /// The fields, by path, in which two geometries differ.
+    fn differing(a: &FeatureGeometry, b: &FeatureGeometry) -> Vec<String> {
+        use serde_json::Value;
+        fn walk(path: &str, a: &Value, b: &Value, out: &mut Vec<String>) {
+            match (a, b) {
+                (Value::Object(x), Value::Object(y)) => {
+                    let keys: std::collections::BTreeSet<_> = x.keys().chain(y.keys()).collect();
+                    for k in keys {
+                        let of = |m: &serde_json::Map<String, Value>| {
+                            m.get(k).cloned().unwrap_or_default()
+                        };
+                        walk(&format!("{path}.{k}"), &of(x), &of(y), out);
+                    }
+                }
+                (Value::Array(x), Value::Array(y))
+                    if x.len() == y.len() && x.iter().any(|v| !v.is_number()) =>
+                {
+                    for (i, (x, y)) in x.iter().zip(y).enumerate() {
+                        walk(&format!("{path}.{i}"), x, y, out);
+                    }
+                }
+                _ if a != b => out.push(path.to_owned()),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        let value = |g: &FeatureGeometry| serde_json::to_value(g).unwrap();
+        walk("", &value(a), &value(b), &mut out);
+        out
+    }
+
+    /// Edits a feature by taking one selection out and putting another in, and says which
+    /// fields that changed; the feature is then as it was.
+    fn swapped(
+        ui: &mut Shell,
+        name: &str,
+        key: EntryKey,
+        out: Option<Selection>,
+        into: Selection,
+    ) -> Vec<String> {
+        let before = design(ui).feature_geometry(key).unwrap().unwrap();
+        edited(ui, key, |ui| {
+            let doc = ui.app.documents.active_mut().unwrap();
+            if let Some(out) = &out {
+                assert!(
+                    doc.selection.remove(&out.entity),
+                    "{name}: {out:?} is not shown"
+                );
+            }
+            doc.selection.add(into);
+        });
+        let after = design(ui).feature_geometry(key).unwrap().unwrap();
+        design(ui).undo().unwrap();
+        assert_eq!(
+            design(ui).feature_geometry(key).unwrap().as_ref(),
+            Some(&before)
+        );
+        differing(&before, &after)
+    }
+
+    #[test]
+    fn an_input_changed_alone_leaves_the_others() {
+        use cw_design::RevolveAxisInput as Axis;
+        use cw_design::construction::OriginItem;
+        let mut ui = shell();
+        let d = design(&mut ui);
+        let boxes = [0., 20., 40.].map(|x| {
+            let at = SketchPlane {
+                origin: [x, 0., 0.],
+                ..SketchPlane::XY
+            };
+            d.add_primitive(PrimitiveShape::Box, at, &["1 cm", "1 cm", "1 cm"], 3)
+                .unwrap()
+        });
+        let root = d.root_component_key();
+        let [z, xy] = [OriginItem::ZAxis, OriginItem::XyPlane]
+            .map(|o| d.origin_construction(root, o).unwrap());
+        for k in [&z, &xy] {
+            d.set_construction_light_bulb(k, true).unwrap();
+        }
+        let (z, xy) = (
+            Selection::new(viewport::construction_entity(&z), None),
+            Selection::new(viewport::construction_entity(&xy), None),
+        );
+        let lines = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_line(lines, [-5., 0., 0.], [-5., 3., 0.])
+            .unwrap();
+        d.add_sketch_line(lines, [-7., 1., 0.], [-6., 3., 0.])
+            .unwrap();
+        let shapes = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        for y in [0., 5.] {
+            d.add_sketch_two_point_rectangle(shapes, [-3., y], [-2., y + 1.])
+                .unwrap();
+        }
+        let (one, two) = (curve_pick(lines, 0), curve_pick(lines, 1));
+        // Places nothing in the design has any more.
+        let (o, way) = ([0.37, -1.1, 0.2], [0.78, 1.04, 0.]);
+        let new = BodyOperation::NewBody;
+        let circular = BodyPattern::Circular {
+            origin: o,
+            axis: way,
+            symmetric: false,
+        };
+        let grid = BodyPattern::Rectangular {
+            directions: [[0., 3., 0.], way],
+            spacing: true,
+            symmetric: [false; 2],
+        };
+        let flip = BodyPattern::Reflection {
+            origin: o,
+            normal: [0.6, 0.8, 0.],
+            combine: false,
+        };
+        let turn = {
+            let (s, c) = 0.3_f64.sin_cos();
+            [
+                c, -s, 0., 0.3, s, c, 0., 0.7, 0., 0., 1., 0., 0., 0., 0., 1.,
+            ]
+        };
+        let count = &["2", "2", "3 cm", "4 cm"];
+        let grid = d
+            .pattern_bodies_with_guides(&[0], grid, count, &[], &[PatternInput::Line(lines, 0)])
+            .unwrap();
+        let (b0, b1, b2) = (body_pick(0), body_pick(1), body_pick(2));
+        let other = boxes.map(entry_pick);
+        let mut wrong = Vec::new();
+        let mut case = |ui: &mut Shell,
+                        name: &str,
+                        key: EntryKey,
+                        out: Option<&Selection>,
+                        into: &Selection,
+                        fields: &[&str]| {
+            let found = swapped(ui, name, key, out.cloned(), into.clone());
+            if found != fields {
+                wrong.push(format!("{name}: {found:?}, not {fields:?}"));
+            }
+        };
+        let u = &mut ui;
+        case(
+            u,
+            "grid seed",
+            grid,
+            Some(&b0),
+            &b1,
+            &[".BodyPattern.bodies"],
+        );
+        let first = [
+            ".BodyPattern.guides.0.Line",
+            ".BodyPattern.layout.Rectangular.directions.0",
+        ];
+        case(u, "grid first", grid, Some(&one), &two, &first);
+        let second = [
+            ".BodyPattern.guides",
+            ".BodyPattern.layout.Rectangular.directions.1",
+        ];
+        case(u, "grid second", grid, None, &z, &second);
+        design(u).undo().unwrap();
+
+        let key = design(u)
+            .pattern_bodies_with_guides(&[0], circular, &["3", "360 deg"], &[], &[])
+            .unwrap();
+        case(
+            u,
+            "ring seed",
+            key,
+            Some(&b0),
+            &b1,
+            &[".BodyPattern.bodies"],
+        );
+        let axis = [
+            ".BodyPattern.guides",
+            ".BodyPattern.layout.Circular.axis",
+            ".BodyPattern.layout.Circular.origin",
+        ];
+        case(u, "ring axis", key, None, &one, &axis);
+        design(u).undo().unwrap();
+
+        let key = design(u)
+            .pattern_bodies_with_guides(&[0], flip, &[], &[], &[])
+            .unwrap();
+        case(
+            u,
+            "mirror seed",
+            key,
+            Some(&b0),
+            &b1,
+            &[".BodyPattern.bodies"],
+        );
+        let plane = [
+            ".BodyPattern.guides",
+            ".BodyPattern.layout.Reflection.normal",
+            ".BodyPattern.layout.Reflection.origin",
+        ];
+        case(u, "mirror plane", key, None, &xy, &plane);
+        design(u).undo().unwrap();
+
+        let key = design(u)
+            .add_rectangular_pattern(&[boxes[0]], [[0., 0.7, 0.1], way], "2", "3 cm", "2", "4 cm")
+            .unwrap();
+        let features = [".RectangularPattern.features"];
+        case(
+            u,
+            "feature grid",
+            key,
+            Some(&other[0]),
+            &other[1],
+            &features,
+        );
+        let first = [".RectangularPattern.directions.0"];
+        case(u, "feature grid first", key, None, &one, &first);
+        design(u).undo().unwrap();
+        let key = design(u)
+            .add_circular_pattern(&[boxes[0]], o, way, "3", "360 deg")
+            .unwrap();
+        let features = [".CircularPattern.features"];
+        case(
+            u,
+            "feature ring",
+            key,
+            Some(&other[0]),
+            &other[1],
+            &features,
+        );
+        design(u).undo().unwrap();
+        let key = design(u)
+            .add_mirror(&[boxes[0]], o, [0.6, 0.8, 0.])
+            .unwrap();
+        case(
+            u,
+            "feature mirror",
+            key,
+            Some(&other[0]),
+            &other[1],
+            &[".Mirror.features"],
+        );
+        design(u).undo().unwrap();
+
+        let (far, up) = ([-4.1, 0.3, 0.], [0., 1.7, 0.]);
+        let key = design(u)
+            .add_revolve_about(shapes, 0, Axis::Fixed(far, up), "90 deg", None, new)
+            .unwrap();
+        let (p0, p1) = (profile_pick(shapes, 0), profile_pick(shapes, 1));
+        case(
+            u,
+            "revolve profile",
+            key,
+            Some(&p0),
+            &p1,
+            &[".Revolve.profile"],
+        );
+        let axis = [".Revolve.axis", ".Revolve.line", ".Revolve.origin"];
+        case(u, "revolve axis", key, None, &one, &axis);
+        design(u).undo().unwrap();
+
+        let key = design(u)
+            .move_on_axis(&[0], Axis::Fixed(o, way), "10 deg", true)
+            .unwrap();
+        case(u, "turn bodies", key, Some(&b0), &b1, &[".AxisMove.bodies"]);
+        let axis = [".AxisMove.axis", ".AxisMove.line", ".AxisMove.origin"];
+        case(u, "turn axis", key, None, &one, &axis);
+        design(u).undo().unwrap();
+        for copy in [false, true] {
+            let key = design(u).add_move_bodies(&[0], turn, copy).unwrap();
+            case(
+                u,
+                "move bodies",
+                key,
+                Some(&b0),
+                &b1,
+                &[".MoveBodies.bodies"],
+            );
+            design(u).undo().unwrap();
+        }
+
+        let key = design(u).add_scale_bodies(&[0], o, "1.5").unwrap();
+        case(
+            u,
+            "scale bodies",
+            key,
+            Some(&b0),
+            &b1,
+            &[".ScaleBodies.bodies"],
+        );
+        let corner = vertex_pick(0, 0);
+        case(
+            u,
+            "scale point",
+            key,
+            None,
+            &corner,
+            &[".ScaleBodies.origin"],
+        );
+        design(u).undo().unwrap();
+
+        let key = design(u)
+            .add_split_body(0, [0., 0.31, 0.43], [0.01, 0., 1.])
+            .unwrap();
+        case(u, "split body", key, Some(&b0), &b1, &[".SplitBody.body"]);
+        design(u).undo().unwrap();
+
+        // Both bodies of a combination, in the order they are picked.
+        let key = design(u).add_combine(0, &[1], 0, false).unwrap();
+        case(u, "combine tool", key, Some(&b1), &b2, &[".Combine.tools"]);
+        design(u).undo().unwrap();
+
+        // Sections and paths are links to sketches.
+        let rail = design(u)
+            .add_sketch_on_frame(None, SketchPlane::XZ)
+            .unwrap();
+        for z in [3., -2.] {
+            design(u)
+                .add_sketch_line(rail, [-2.5, 0., 0.], [-2.5, z, 0.])
+                .unwrap();
+        }
+        let key = design(u)
+            .add_sweep((shapes, 0), &[(rail, 0)], "0 deg", "0 deg", new)
+            .unwrap();
+        let path = (curve_pick(rail, 0), curve_pick(rail, 1));
+        case(
+            u,
+            "sweep path",
+            key,
+            Some(&path.0),
+            &path.1,
+            &[".AlongPath.path.0"],
+        );
+        design(u).undo().unwrap();
+        let over = SketchPlane {
+            origin: [0., 0., 4.],
+            ..SketchPlane::XY
+        };
+        let top = design(u).add_sketch_on_frame(None, over).unwrap();
+        for x in [-3., -6.] {
+            design(u)
+                .add_sketch_two_point_rectangle(top, [x, 0.], [x + 1., 1.])
+                .unwrap();
+        }
+        let key = design(u).add_loft(&[(shapes, 0), (top, 0)], new).unwrap();
+        let tops = (profile_pick(top, 0), profile_pick(top, 1));
+        case(
+            u,
+            "loft section",
+            key,
+            Some(&tops.0),
+            &tops.1,
+            &[".Loft.sections.1"],
+        );
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    #[test]
+    fn a_grid_keeps_a_direction_whose_edge_has_changed() {
+        let mut ui = shell();
+        let d = design(&mut ui);
+        let plane = |x: f64| SketchPlane {
+            origin: [x, 0., 0.],
+            ..SketchPlane::XY
+        };
+        for x in [0., 20.] {
+            d.add_primitive(PrimitiveShape::Box, plane(x), &["1 cm", "1 cm", "1 cm"], 3)
+                .unwrap();
+        }
+        // The helper whose edge gives the second direction.
+        let helper = d
+            .add_primitive(
+                PrimitiveShape::Box,
+                plane(40.),
+                &["3 cm", "2.5 cm", "2 cm"],
+                3,
+            )
+            .unwrap();
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_line(k, [0., 9., 0.], [2.2, 9., 0.]).unwrap();
+        let (edge, ..) = straight_edges(d, 2)
+            .into_iter()
+            .find(|(_, a, b)| (a[1] - b[1]).abs() > 2.4)
+            .unwrap();
+        select(
+            &mut ui,
+            [body_pick(0), curve_pick(k, 0), edge_pick(2, edge)],
+        );
+        run(&mut ui, "PatternRectangular", "");
+        let Some(FeatureDialog::RectangularPattern { quantity, distance }) =
+            ui.feature_dialog.as_mut()
+        else {
+            panic!("{}", ui.status)
+        };
+        *quantity = ["2".to_owned(), "2".to_owned()];
+        *distance = ["30".to_owned(), "40".to_owned()];
+        ok(&mut ui).unwrap();
+        let pattern = *design(&mut ui).entries().last().unwrap();
+        for p in design(&mut ui).entry_parameters(helper) {
+            design(&mut ui)
+                .set_parameter_expression(p, "1.7 cm")
+                .unwrap();
+        }
+        let found = swapped(&mut ui, "seed", pattern, Some(body_pick(0)), body_pick(1));
+        assert_eq!(found, [".BodyPattern.bodies"]);
+        // With a plain click the other picks go: the first direction is asked for again,
+        // and the second does not take its place.
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(pattern));
+        select(&mut ui, [body_pick(1)]);
+        assert!(ok(&mut ui).unwrap_err().contains("direction"));
     }
 
     #[test]
