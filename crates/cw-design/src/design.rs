@@ -330,12 +330,23 @@ impl Design {
     /// kept: those at the places each was given, as the design was when it was.
     pub(crate) fn record_missing_bodies(&mut self) -> DesignResult<()> {
         // Also for a feature that is gone by now and comes back when that is undone.
-        if (self.journal.iter()).any(|t| State::lacks_bodies(&t.ops)) {
+        let from = self.last_history();
+        if (self.journal[from..].iter()).any(|t| State::lacks_bodies(&t.ops)) {
             self.add_missing_bodies()?;
             self.rebuild()?;
         }
         self.state.ungiven.clear();
         Ok(())
+    }
+
+    /// Where the history of the present timeline begins: turning a design into a direct one
+    /// keeps the bodies as they are and drops the features that made them, so nothing before
+    /// that may compute otherwise.
+    fn last_history(&self) -> usize {
+        let direct = |t: &Transaction| {
+            (t.ops.iter()).any(|op| matches!(op, Op::SetDesignType(DesignType::Direct)))
+        };
+        self.journal.iter().rposition(direct).map_or(0, |at| at + 1)
     }
 
     /// Goes through the history and adds the bodies of each feature that was given some
@@ -345,8 +356,9 @@ impl Design {
         let mut state = State::new(self.state.uid, &self.seed);
         state.sketches.replaying = true;
         let mut sink = Vec::new();
-        for t in &mut self.journal {
-            let lacks = State::lacks_bodies(&t.ops);
+        let from = self.last_history();
+        for (at, t) in self.journal.iter_mut().enumerate() {
+            let lacks = at >= from && State::lacks_bodies(&t.ops);
             let mut ops = Vec::with_capacity(t.ops.len());
             for op in std::mem::take(&mut t.ops) {
                 if lacks && op.gives_nothing() {
