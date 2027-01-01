@@ -1270,6 +1270,9 @@ impl Shell {
                     .iter()
                     .find(|f| face_id(f.body, f.face) == s.entity.id())?;
                 let (on, n) = face.plane?;
+                if let Some(plane) = self.stored_plane(s) {
+                    return Some((plane.origin, plane.normal()));
+                }
                 let at = s.point.unwrap_or([on.x, on.y, on.z]);
                 Some((at, [n.x, n.y, n.z]))
             })
@@ -1335,6 +1338,10 @@ impl Shell {
         let faces = self.selected_planar_faces();
         let doc = self.app.documents.active()?;
         for s in doc.selection.iter() {
+            // One that stands for a stored plane gives that, and no link to itself.
+            if let Some(plane) = self.stored_plane(s) {
+                return Some(PlaceOn::Face(plane));
+            }
             let Some(k) = viewport::construction_of(doc.design(), &s.entity) else {
                 continue;
             };
@@ -1921,11 +1928,14 @@ impl Shell {
                             y_axis: f.v_direction,
                         })
                 }),
-                _ => self
+                place => self
                     .selected_planar_faces()
                     .last()
                     .and_then(|(at, n)| SketchPlane::from_normal(*at, *n))
-                    .or(self.held_plane()),
+                    .or(match place {
+                        Some(PlaceOn::Face(plane)) => Some(plane),
+                        _ => self.held_plane(),
+                    }),
             };
             let bodies: Vec<usize> = self
                 .app
