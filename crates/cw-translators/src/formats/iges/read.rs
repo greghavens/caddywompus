@@ -156,14 +156,14 @@ fn own_len(e: &Entity) -> Option<usize> {
     })
 }
 
-/// What a parameter is for.
+/// What a parameter holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Use {
+pub(super) enum Kind {
     /// A measure.
     Real,
     /// A count, index or flag.
     Int,
-    /// An entity; none when it is zero or left out.
+    /// An entity, or none.
     Entity,
     /// An entity that a list or a construction cannot do without.
     Member,
@@ -171,38 +171,79 @@ pub(super) enum Use {
     Text,
 }
 
-/// What each parameter of an entity is for, up to the last one its reader cannot do
-/// without; `None` for a type whose parameters are not known here.
+/// A parameter of an entity: what it holds and what stands for it when the file leaves it
+/// out, between two delimiters or by ending the entity before it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Field {
+    pub kind: Kind,
+    /// The value of a blank field; `None` where nothing is defined without one.
+    pub blank: Option<f64>,
+    /// Whether the entity may end before the field. A list may not: an entity that ends
+    /// inside the data its own count states has lost some.
+    pub may_end: bool,
+}
+
+const fn field(kind: Kind, blank: Option<f64>, may_end: bool) -> Field {
+    Field {
+        kind,
+        blank,
+        may_end,
+    }
+}
+
+/// A measure, zero when left out.
+const REAL: Field = field(Kind::Real, Some(0.0), true);
+/// A measure of a list: zero when blank.
+const LISTED: Field = field(Kind::Real, Some(0.0), false);
+/// A knot, weight or control point: nothing is defined without it.
+const KNOT: Field = field(Kind::Real, None, false);
+/// A flag or an optional count, zero when left out.
+const FLAG: Field = field(Kind::Int, Some(0.0), true);
+/// A flag that is on when left out.
+const YES: Field = field(Kind::Int, Some(1.0), true);
+/// A count, or a place in a list: nothing is defined without it.
+const COUNT: Field = field(Kind::Int, None, false);
+/// An entity that may be left out.
+const ENTITY: Field = field(Kind::Entity, Some(0.0), true);
+/// An entity nothing is defined without.
+const MEMBER: Field = field(Kind::Member, None, false);
+/// Text, empty when left out.
+const TEXT: Field = field(Kind::Text, None, true);
+
+/// The parameters of an entity, up to the last one its reader needs or has a default for;
+/// `None` for a type whose parameters are not known here.
 ///
 /// # Errors
-/// A count that is not a whole number the entity has parameters for.
-pub(super) fn uses(e: &Entity) -> Result<Option<Vec<Use>>> {
-    use Use::{Entity as E, Int as I, Member as M, Real as R, Text as T};
-    let count = |k: usize| members_of(e, k);
-    // `head`, then `each` as often as the parameter `at` says.
-    let list = |head: &[Use], at: usize, each: &[Use]| -> Result<Vec<Use>> {
-        Ok([head, &each.repeat(count(at)?)].concat())
+/// A count that is not there, or not a whole number the entity has parameters for.
+pub(super) fn fields(e: &Entity) -> Result<Option<Vec<Field>>> {
+    use {
+        COUNT as N, ENTITY as E, FLAG as F, KNOT as K, LISTED as L, MEMBER as M, REAL as R,
+        TEXT as T, YES as Y,
     };
-    let reals = |n: usize| vec![R; n];
+    let count = |k: usize| members_of(e, k);
+    // A count that is zero when it is left out.
+    let some = |k: usize| match e.p(k) {
+        None | Some(Param::Null) => Ok(0),
+        _ => members_of(e, k),
+    };
+    let list = |head: &[Field], n: usize, each: &[Field]| [head, &each.repeat(n)].concat();
     Ok(Some(match e.kind {
-        100 => reals(7),
-        102 => list(&[I], 0, &[M])?,
-        104 => reals(11),
-        106 => {
-            let each = match e.int(0) {
-                Some(1) => 2,
-                Some(2) => 3,
-                Some(3) => 6,
-                _ => return Err(bad("copious data states no kind of point")),
-            };
-            let head: &[Use] = if each == 2 { &[I, I, R] } else { &[I, I] };
-            list(head, 1, &vec![R; each])?
-        }
+        100 => vec![R; 7],
+        102 => list(&[N], count(0)?, &[M]),
+        104 => vec![R; 11],
+        106 => match e.int(0) {
+            Some(1) => list(&[N, N, R], count(1)?, &[L; 2]),
+            Some(2) => list(&[N, N], count(1)?, &[L; 3]),
+            Some(3) => list(&[N, N], count(1)?, &[L; 6]),
+            _ => return Err(bad("copious data states no kind of point")),
+        },
         108 => vec![R, R, R, R, E],
-        110 => reals(6),
+        110 => vec![R; 6],
         112 => {
             let n = count(3)?;
-            [vec![I; 4], reals(n + 1 + 12 * n)].concat()
+            // The dimension is 3 when it is left out.
+            let of = field(Kind::Int, Some(3.0), true);
+            [vec![F, F, of, N], vec![K; n + 1], vec![L; 12 * n]].concat()
         }
         114 => {
             let (m, n) = (count(2)?, count(3)?);
@@ -211,43 +252,47 @@ pub(super) fn uses(e: &Entity) -> Result<Option<Vec<Use>>> {
                 .checked_mul(n + 1)
                 .map_or(0, |p| p.saturating_sub(48));
             sized(e, patches)?;
-            [vec![I; 4], reals(m + n + 2 + patches)].concat()
+            [vec![F, F, N, N], vec![K; m + n + 2], vec![L; patches]].concat()
         }
-        116 | 123 => reals(3),
-        118 => vec![M, M],
+        116 | 123 => vec![R; 3],
+        118 => vec![M, M, F, F],
         120 => vec![M, M, R, R],
         122 => vec![M, R, R, R],
-        124 => reals(12),
-        125 => reals(2),
+        124 => vec![R; 12],
+        125 => vec![R; 2],
         126 => {
             let (k, m) = (count(0)?, count(1)?);
-            [vec![I; 6], reals(k + m + 2 + 4 * (k + 1))].concat()
+            [vec![N, N, F, F, F, F], vec![K; k + m + 2 + 4 * (k + 1)]].concat()
         }
         128 => {
             let (k1, k2, m1, m2) = (count(0)?, count(1)?, count(2)?, count(3)?);
             let net = (k1 + 1).checked_mul(k2 + 1).and_then(|n| n.checked_mul(4));
             let net = sized(e, net.unwrap_or(usize::MAX))?;
-            [vec![I; 9], reals(k1 + m1 + 2 + k2 + m2 + 2 + net)].concat()
+            let values = k1 + m1 + 2 + k2 + m2 + 2 + net;
+            [vec![N, N, N, N, F, F, F, F, F], vec![K; values]].concat()
         }
-        130 => [vec![M, I, E, I, I], reals(7)].concat(),
+        130 => [vec![M, Y, E, F, F], vec![R; 7]].concat(),
         140 => vec![R, R, R, R, M],
         141 => {
-            let mut out = vec![I, I, M, I];
+            let mut out = vec![F, F, M, N];
             for _ in 0..count(3)? {
                 let at = out.len();
                 sized(e, at)?;
-                out.extend([E, I, I]);
-                out.extend(vec![M; count(at + 2)?]);
+                // The entity may not end before a curve its count states.
+                let curve = field(Kind::Entity, Some(0.0), false);
+                out.extend([curve, Y, F]);
+                out.extend(vec![M; some(at + 2)?]);
             }
             out
         }
-        142 => vec![I, M, E, E, I],
-        143 => list(&[I, M, I], 2, &[M])?,
+        142 => vec![F, E, E, E, F],
+        143 => list(&[F, M, N], count(2)?, &[M]),
         144 => {
-            let outer = if e.int(1) == Some(0) { E } else { M };
-            list(&[M, I, I, outer], 2, &[M])?
+            // Without an outer boundary of its own the surface's is meant.
+            let outer = if some(1)? == 0 { E } else { M };
+            list(&[M, F, F, outer], some(2)?, &[M])
         }
-        186 => list(&[M, I, I], 2, &[M, I])?,
+        186 => list(&[M, Y, F], some(2)?, &[M, Y]),
         190 if e.form == 1 => vec![M, M, M],
         190 => vec![M, M],
         192 if e.form == 1 => vec![M, M, R, M],
@@ -260,29 +305,38 @@ pub(super) fn uses(e: &Entity) -> Result<Option<Vec<Use>>> {
         198 => vec![M, M, R, R],
         202 => vec![E, E, E, R, R, R, E, E],
         206 => vec![E, E, E, R, R],
-        210 => list(&[E, I], 1, &[E])?,
-        212 => list(&[I], 0, &[I, R, R, I, R, R, I, I, R, R, R, T])?,
-        214 => list(&[I, R, R, R, R, R], 0, &[R, R])?,
+        210 => list(&[E, N], count(1)?, &[E]),
+        212 => {
+            // The font is 1 and the slant a right angle when they are left out.
+            let slant = field(Kind::Real, Some(std::f64::consts::FRAC_PI_2), true);
+            let letters = field(Kind::Int, Some(0.0), false);
+            let each = [letters, R, R, Y, slant, R, F, F, R, R, R, T];
+            list(&[N], count(0)?, &each)
+        }
+        214 => list(&[N, R, R, R, R, R], count(0)?, &[L, L]),
         216 => vec![E; 5],
         222 if e.form == 1 => vec![E, E, R, R, E],
         222 => vec![E, E, R, R],
-        308 => list(&[I, T, I], 2, &[M])?,
-        402 if matches!(e.form, 1 | 7 | 14 | 15) => list(&[I], 0, &[M])?,
-        408 => vec![M, R, R, R],
-        502 => list(&[I], 0, &[R, R, R])?,
-        504 => list(&[I], 0, &[M, M, I, M, I])?,
+        308 => list(&[F, T, N], count(2)?, &[M]),
+        402 if matches!(e.form, 1 | 7 | 14 | 15) => list(&[N], count(0)?, &[M]),
+        408 => {
+            // The scale is 1 when it is left out.
+            vec![M, R, R, R, field(Kind::Real, Some(1.0), true)]
+        }
+        502 => list(&[N], count(0)?, &[L, L, L]),
+        504 => list(&[N], count(0)?, &[M, M, N, M, N]),
         508 => {
-            let mut out = vec![I];
+            let mut out = vec![N];
             for _ in 0..count(0)? {
                 let at = out.len();
                 sized(e, at)?;
-                out.extend([I, M, I, I, I]);
-                out.extend([I, M].repeat(count(at + 4)?));
+                out.extend([F, M, N, Y, F]);
+                out.extend([F, M].repeat(some(at + 4)?));
             }
             out
         }
-        510 => list(&[M, I, I], 1, &[M])?,
-        514 => list(&[I], 0, &[M, I])?,
+        510 => list(&[M, N, F], count(1)?, &[M]),
+        514 => list(&[N], count(0)?, &[M, Y]),
         _ => return Ok(None),
     }))
 }
@@ -292,60 +346,117 @@ fn sized(e: &Entity, n: usize) -> Result<usize> {
     if n <= e.params.len() {
         Ok(n)
     } else {
-        Err(bad("the entity ends before the data its counts state"))
+        Err(bad("it ends before the data its counts state"))
     }
 }
 
-/// Why an entity of `count` cannot be read as it stands: a value that is missing, is not a
-/// number, is not a whole one where a count, index or flag belongs, or names no entity
-/// where one belongs. A value left out between two delimiters is zero, as the format says.
-pub(super) fn flaw(e: &Entity, count: usize) -> Option<String> {
-    let uses = match uses(e) {
-        Ok(uses) => uses?,
+/// Writes out the values an entity leaves out, as far as the format defines them, and then
+/// says why it cannot be read as it stands, if it cannot: nothing stands for a value left
+/// out, one that is there is not a number, is not a whole one where a count, index or flag
+/// belongs, or names none of the `count` entities of the file.
+pub(super) fn complete(e: &mut Entity, count: usize) -> Option<String> {
+    let fields = match fields(e) {
+        Ok(fields) => fields?,
         Err(err) => return Some(err.detail),
     };
-    if e.params.len() < uses.len() {
-        return Some(format!(
-            "it has {} values and needs {}",
-            e.params.len(),
-            uses.len()
-        ));
+    // How many holes or voids there are may be left out when there is none; what follows is
+    // then the end of the entity or its pointers to notes and properties.
+    let holes = matches!(e.kind, 144 | 186) && matches!(e.p(2), None | Some(Param::Null));
+    if holes && !ends_with_pointers(e, fields.len(), count) {
+        return Some("its value 3, a count, is left out and members follow".to_owned());
     }
-    // Values after the ones needed are read when they are there.
-    let more = own_len(e).unwrap_or(0).saturating_sub(uses.len());
-    let rest = std::iter::repeat_n(Use::Real, more);
-    let mut values = uses.iter().copied().chain(rest).zip(&e.params).enumerate();
-    values.find_map(|(k, (of, p))| {
-        let at = k + 1;
-        let whole = p.int().is_some() || *p == Param::Null;
-        let none = *p == Param::Null || p.int() == Some(0);
-        match (of, p) {
-            (Use::Text, _) => None,
-            (_, Param::Str(_)) => Some(format!("its value {at} is not a number")),
-            (_, Param::Real(r)) if !r.is_finite() => {
-                Some(format!("its value {at} is not a number"))
-            }
-            (Use::Int, Param::Ptr(_)) => Some(format!("its value {at} is not a whole number")),
-            (Use::Int, _) if !whole => Some(format!("its value {at} is not a whole number")),
-            (Use::Member, _) if none && !matches!(p, Param::Ptr(_)) => {
-                Some(format!("its value {at} names no entity"))
-            }
-            (Use::Entity | Use::Member, _) if !none || matches!(p, Param::Ptr(_)) => {
-                resolve(Some(p), count)
-                    .is_none()
-                    .then(|| format!("its value {at} names an entity the file does not hold"))
-            }
-            _ => None,
+    for (k, f) in fields.iter().enumerate() {
+        let there = e.params.get(k);
+        if there.is_some_and(|p| *p != Param::Null) {
+            continue;
         }
-    })
+        let value = match (f.kind, f.blank) {
+            (Kind::Text, _) => Param::Null,
+            (_, None) => return Some(format!("its value {} is left out", k + 1)),
+            (_, Some(_)) if there.is_none() && !f.may_end => {
+                return Some("it ends before the data its counts state".to_owned());
+            }
+            (Kind::Real, Some(v)) => Param::Real(v),
+            #[allow(clippy::cast_possible_truncation)]
+            (_, Some(v)) => Param::Int(v as i64),
+        };
+        match e.params.get_mut(k) {
+            Some(p) => *p = value,
+            None => e.params.push(value),
+        }
+    }
+    // Values after these are read when they are there.
+    let more = own_len(e).unwrap_or(0).saturating_sub(fields.len());
+    let rest = std::iter::repeat_n(Kind::Real, more);
+    let kinds = fields.iter().map(|f| f.kind).chain(rest);
+    kinds
+        .zip(&e.params)
+        .enumerate()
+        .find_map(|(k, (kind, p))| unreadable(kind, p, count).map(|why| (k, why)))
+        .map(|(k, why)| format!("its value {} {why}", k + 1))
 }
 
-/// Takes out of use every entity that cannot be read as it stands, or whose matrix cannot: what refers to such an entity then fails as it would for
-/// an entity that is not there.
+/// Whether what follows the first `n` parameters is what may end any entity: two counted
+/// lists of pointers, to notes and to properties.
+fn ends_with_pointers(e: &Entity, n: usize, count: usize) -> bool {
+    let mut at = n;
+    for _ in 0..2 {
+        let some = match e.p(at) {
+            None | Some(Param::Null) => 0,
+            Some(p) => match p.int().and_then(|n| usize::try_from(n).ok()) {
+                Some(some) if some < e.params.len() => some,
+                _ => return false,
+            },
+        };
+        if (at + 1..=at + some).any(|k| resolve(e.p(k), count).is_none()) {
+            return false;
+        }
+        at += 1 + some;
+    }
+    e.params.iter().skip(at).all(|p| *p == Param::Null)
+}
+
+/// Why a parameter cannot be what it should.
+fn unreadable(kind: Kind, p: &Param, count: usize) -> Option<&'static str> {
+    let found = || resolve(Some(p), count).is_some();
+    match (kind, p) {
+        (Kind::Text, _) | (_, Param::Null) => None,
+        (_, Param::Str(_)) => Some("is not a number"),
+        (_, Param::Real(r)) if !r.is_finite() => Some("is not a number"),
+        (Kind::Int, Param::Ptr(_)) => Some("is not a whole number"),
+        (Kind::Int, _) if p.int().is_none() => Some("is not a whole number"),
+        (Kind::Member, _) if p.int() == Some(0) => Some("names no entity"),
+        (Kind::Entity, _) if p.int() == Some(0) => None,
+        (Kind::Entity | Kind::Member, _) if !found() => {
+            Some("names an entity the file does not hold")
+        }
+        _ => None,
+    }
+}
+
+/// Why a complete entity is none all the same: a matrix that flattens what it places.
+fn degenerate(e: &Entity) -> Option<String> {
+    if e.kind != 124 {
+        return None;
+    }
+    let at = |k: usize| e.real(k).unwrap_or(0.0);
+    let row = |r: usize| Vector3::new(at(4 * r), at(4 * r + 1), at(4 * r + 2));
+    let det = row(0).cross(row(1)).dot(row(2));
+    (det.abs() < 1e-12).then(|| "its matrix flattens what it places".to_owned())
+}
+
+/// Writes out what the entities leave out, and takes out of use every entity that cannot be
+/// read as it stands, or whose matrix cannot: what refers to such an entity then fails as it
+/// would for an entity that is not there.
 fn refuse_unreadable(f: &mut IgesFile, events: &mut EventManager) {
     let count = f.entities.len();
     let mut broken: Vec<bool> = Vec::with_capacity(count);
-    for (i, e) in f.entities.iter().enumerate() {
+    let reasons: Vec<Option<String>> = f
+        .entities
+        .iter_mut()
+        .map(|e| complete(e, count).or_else(|| degenerate(e)))
+        .collect();
+    for (i, (e, reason)) in f.entities.iter().zip(reasons).enumerate() {
         // A matrix that is none places nothing.
         let matrix = e
             .transform
@@ -355,7 +466,7 @@ fn refuse_unreadable(f: &mut IgesFile, events: &mut EventManager) {
                     .is_none_or(|m| m.kind != 124 && m.kind != UNREADABLE)
             })
             .map(|_| "its matrix is not in the file".to_owned());
-        let reason = flaw(e, count).or(matrix);
+        let reason = reason.or(matrix);
         broken.push(reason.is_some() || e.kind == UNREADABLE);
         let at = 2 * i + 1;
         if let Some(reason) = reason {
@@ -399,15 +510,16 @@ fn refuse_unreadable(f: &mut IgesFile, events: &mut EventManager) {
     }
 }
 
-/// Parameter `k` as a count of members the entity has parameters for; one left out is zero.
+/// Parameter `k` as a count of members the entity has parameters for.
 ///
 /// # Errors
 /// A value that is missing, or is no such count.
 fn members_of(e: &Entity, k: usize) -> Result<usize> {
     let n = match e.p(k) {
-        Some(Param::Null) => Some(0),
+        None | Some(Param::Null) => {
+            return Err(bad(format!("its value {}, a count, is left out", k + 1)));
+        }
         Some(p) => p.int().and_then(|n| usize::try_from(n).ok()),
-        None => None,
     };
     n.filter(|n| *n <= e.params.len())
         .ok_or_else(|| bad(format!("its value {} is no count of what it holds", k + 1)))
@@ -1644,11 +1756,10 @@ fn read_entity(
                 measure(e, 2)? * r.g.s,
                 measure(e, 3)? * r.g.s,
             );
-            // A scale left out is 1.
-            let sc = match measure(e, 4)? {
-                0.0 => 1.0,
-                sc => sc,
-            };
+            let sc = measure(e, 4)?;
+            if sc == 0.0 {
+                return Err(bad("an instance of no size"));
+            }
             if (sc - 1.0).abs() > 1e-12 {
                 events.warning("an instance scale other than 1 is kept in its placement");
             }
