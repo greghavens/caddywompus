@@ -269,20 +269,6 @@ impl Shell {
         true
     }
 
-    /// Keep the sketch reference so a timeline rebuild follows its axis.
-    fn picked_axis(&self) -> Option<RevolveAxisInput> {
-        if let Some((o, v)) = self.selected_axis() {
-            return Some(RevolveAxisInput::Fixed(o, v));
-        }
-        let design = self.app.documents.active()?.design();
-        self.selected_sketch_path().into_iter().find_map(|(k, i)| {
-            design
-                .sketch_line_axis(k, i)
-                .ok()
-                .map(|_| RevolveAxisInput::Line(k, i))
-        })
-    }
-
     /// The selected body vertex, or the design origin.
     fn picked_point(&mut self) -> [f64; 3] {
         let meshes = self.selectable_meshes();
@@ -348,7 +334,7 @@ impl Shell {
         let profiles = self.selected_profiles().len();
         let bodies = self.selected_bodies().len();
         let faces = self.opening_faces().len();
-        let axis = self.picked_axis().is_some();
+        let axis = self.selected_axis().is_some();
         let picked = |n: usize| {
             if n == 0 {
                 "Select".to_owned()
@@ -563,8 +549,9 @@ impl Shell {
         let profiles = self.selected_profiles();
         let bodies = self.selected_bodies();
         let faces = self.opening_faces();
-        let axis = self.picked_axis();
+        let axis = self.selected_axis();
         let point = self.picked_point();
+        let held = self.held_move(dialog);
         let keep = self.kept_roles();
         let doc = self
             .app
@@ -646,6 +633,13 @@ impl Shell {
             } => {
                 if bodies.is_empty() {
                     return Err("Select bodies".to_owned());
+                }
+                // Other bodies take the move as it is stored.
+                if let Some(matrix) = held {
+                    return design
+                        .add_move_bodies(&bodies, matrix, *copy)
+                        .map(drop)
+                        .map_err(message);
                 }
                 if !*copy {
                     // The distances and the angle become parameters of the move.
