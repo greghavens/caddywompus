@@ -1066,4 +1066,23 @@ mod tests {
         assert_eq!(volumes(&old), volumes(&saved));
         assert_eq!(old.history(), saved.history());
     }
+
+    #[test]
+    fn an_older_timeline_that_undo_brings_back_has_its_bodies() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        d.set_entry_suppressed(keys[0], true).unwrap();
+        d.add_shell(1, &[], "1 mm").unwrap();
+        let shelled = volumes(&d)[1];
+        d.set_design_type(crate::DesignType::Direct).unwrap();
+        let mut old = older(&d);
+        assert_eq!(volumes(&old), volumes(&d));
+        assert!(old.undo().unwrap());
+        let key = |d: &Design, i: usize| d.timeline_item(i).unwrap().unwrap();
+        let (first, second) = (key(&old, 0), key(&old, 1));
+        old.set_entry_suppressed(first, false).unwrap();
+        assert_eq!(volumes(&old), [4.0, 6.0, shelled]);
+        assert_eq!(old.deletion_dependents(&[second]).unwrap(), []);
+        assert!(old.undo().unwrap() && old.redo().unwrap());
+        assert_eq!(volumes(&old), [4.0, 6.0, shelled]);
+    }
 }
