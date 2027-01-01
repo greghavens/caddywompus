@@ -439,3 +439,34 @@ fn a_small_ball_on_the_side_of_a_large_body_is_found() {
         assert_eq!(cut.faces().len(), body.faces().len() + 1, "{k}");
     }
 }
+
+#[test]
+fn a_shadow_ends_at_a_wall_seen_along_it() {
+    // round and oval walls from 1 mm to 20 m across, upright and aslant, a hair to either side
+    let m = TemporaryBRepManager::get();
+    let started = std::time::Instant::now();
+    for r in [0.05, 1.0, 1000.0] {
+        for axis in [Vector3::Z, Vector3::new(0.3, -0.5, 0.8).normalized()] {
+            let side = axis.cross(Vector3::X).normalized();
+            let (a, b) = (Point3::ORIGIN, Point3::ORIGIN + axis * 0.5);
+            let round = m.create_cylinder_or_cone(a, r, b, r).expect("a disc");
+            let oval = m
+                .create_elliptical_cylinder_or_cone(a, r, 0.6 * r, b, r, side)
+                .expect("an oval");
+            for (body, across) in [(&round, side), (&oval, side), (&oval, axis.cross(side))] {
+                let far = if std::ptr::eq(body, &oval) && across != side {
+                    0.6 * r
+                } else {
+                    r
+                };
+                let shadow = body.shadow(axis).expect("a shadow");
+                for (by, covered) in [(-1e-6, true), (1e-6, false), (-0.5 * far, true)] {
+                    let p = a + across * (far + by);
+                    assert_eq!(shadow.covers(p).expect("an answer"), covered, "{r} {by}");
+                }
+            }
+        }
+    }
+    // Following the wall in short steps took seconds for the largest.
+    assert!(started.elapsed().as_secs_f64() < 5.0);
+}
