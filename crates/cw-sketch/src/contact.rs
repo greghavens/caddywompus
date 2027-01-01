@@ -46,14 +46,14 @@ pub(crate) struct Contact {
 /// How a curve leaves one of its ends: the end, the unit direction into the curve and the
 /// curvature vector.
 #[derive(Clone, Copy, Debug)]
-struct End {
-    at: Point3,
-    into: Vector3,
-    curvature: Vector3,
+pub(crate) struct End {
+    pub(crate) at: Point3,
+    pub(crate) into: Vector3,
+    pub(crate) curvature: Vector3,
 }
 
 /// The two ends of an open curve.
-fn ends(g: &CurveGeometry) -> Option<[End; 2]> {
+pub(crate) fn ends(g: &CurveGeometry) -> Option<[End; 2]> {
     if let CurveGeometry::Line(l) = g {
         let d = l.direction();
         if d.length() <= JOINT_TOL {
@@ -98,7 +98,7 @@ fn ends(g: &CurveGeometry) -> Option<[End; 2]> {
 }
 
 /// The ends two curves share: the place in each curve's pair of ends.
-fn joint(a: &CurveGeometry, b: &CurveGeometry) -> Option<(End, End, usize)> {
+pub(crate) fn joint(a: &CurveGeometry, b: &CurveGeometry) -> Option<(End, End, usize)> {
     let (ea, eb) = (ends(a)?, ends(b)?);
     for p in ea {
         for (j, q) in eb.iter().enumerate() {
@@ -125,13 +125,13 @@ fn is_spline(g: &CurveGeometry) -> bool {
 
 /// A circle or ellipse, whole or an arc of it: its centre and half axes as vectors.
 #[derive(Clone, Copy, Debug)]
-struct Round {
-    centre: Point3,
+pub(crate) struct Round {
+    pub(crate) centre: Point3,
     axes: [Vector3; 2],
 }
 
 impl Round {
-    fn of(g: &CurveGeometry) -> Option<Self> {
+    pub(crate) fn of(g: &CurveGeometry) -> Option<Self> {
         let of = |centre, major: Vector3, normal: Vector3, a: f64, b: f64| {
             let u = major.normalized();
             Self {
@@ -169,13 +169,13 @@ impl Round {
     }
 
     /// The distance from the centre to the tangent line with the unit normal `n`.
-    fn extent(&self, n: Vector3) -> f64 {
+    pub(crate) fn extent(&self, n: Vector3) -> f64 {
         self.axes[0].dot(n).hypot(self.axes[1].dot(n))
     }
 }
 
 /// The shortest move of `b` that makes it touch `a`, from outside or inside.
-fn touching_shift(a: &Round, b: &Round) -> Vector3 {
+pub(crate) fn touching_shift(a: &Round, b: &Round) -> Vector3 {
     // The points with one normal (from inside) or opposite normals (from outside) meet.
     let shift = |t: f64, side: f64| {
         let n = Vector3::new(t.cos(), t.sin(), 0.0);
@@ -808,7 +808,7 @@ impl Sketch {
 
     /// The points, the curves' defining points and a point of each circle and arc, to tell
     /// whether an edit moved any.
-    fn positions(&self) -> Vec<Point3> {
+    pub(crate) fn positions(&self) -> Vec<Point3> {
         self.iter()
             .flat_map(|e| match e {
                 SketchEntity::Point(p) => vec![p.point],
