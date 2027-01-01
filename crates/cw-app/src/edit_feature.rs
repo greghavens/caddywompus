@@ -10,7 +10,9 @@
 //! another command takes the inputs like OK when they are valid.
 
 use cw_design::construction::ConstructionKind;
-use cw_design::geometry::{BodyOperation, BodyPattern, FeatureGeometry, PathSection, SketchPlane};
+use cw_design::geometry::{
+    BodyOperation, BodyPattern, FeatureGeometry, PathSection, PatternGuide, SketchPlane,
+};
 use cw_design::types::EntryKind;
 use cw_design::{Design, EntryKey, PatternInput};
 
@@ -547,16 +549,14 @@ impl Shell {
                     }
                     BodyPattern::Rectangular { directions, .. } => {
                         self.rectangular_dialog(inputs);
-                        let used: Vec<_> = directions
-                            .iter()
-                            .filter(|d| dot(**d, **d) > 0.0)
-                            .map(|d| (None, *d))
-                            .collect();
-                        // The links are those of the first directions.
-                        let linked = guides.len().min(used.len());
-                        picks.extend(self.link_picks(guided));
-                        if linked < used.len() {
-                            picks.extend(self.axis_picks(&used[linked..]));
+                        let used = directions.iter().filter(|d| dot(**d, **d) > 0.0);
+                        for (i, direction) in used.enumerate() {
+                            picks.extend(match guides.get(i) {
+                                None | Some(PatternGuide::Own) => {
+                                    self.axis_picks(&[(None, *direction)])
+                                }
+                                Some(_) => self.link_picks(vec![guided[i].clone()]),
+                            });
                         }
                     }
                     BodyPattern::Reflection { origin, normal, .. } => {
@@ -2040,7 +2040,7 @@ mod tests {
                 circular,
                 &["3", "360 deg"],
                 &[],
-                &[PatternInput::Line(own, 0)],
+                &[Some(PatternInput::Line(own, 0))],
             )
             .unwrap(),
             d.pattern_bodies_with_guides(
@@ -2048,7 +2048,7 @@ mod tests {
                 grid.clone(),
                 &["2", "2", "3 cm", "4 cm"],
                 &[],
-                &[on_x],
+                &[Some(on_x)],
             )
             .unwrap(),
             d.pattern_bodies_with_guides(&[1], grid, &["2", "2", "3 cm", "4 cm"], &[], &[])
@@ -2231,7 +2231,13 @@ mod tests {
         };
         let count = &["2", "2", "3 cm", "4 cm"];
         let grid = d
-            .pattern_bodies_with_guides(&[0], grid, count, &[], &[PatternInput::Line(lines, 0)])
+            .pattern_bodies_with_guides(
+                &[0],
+                grid,
+                count,
+                &[],
+                &[Some(PatternInput::Line(lines, 0))],
+            )
             .unwrap();
         let (b0, b1, b2) = (body_pick(0), body_pick(1), body_pick(2));
         let other = boxes.map(entry_pick);
@@ -2516,6 +2522,78 @@ mod tests {
     }
 
     #[test]
+    fn a_direction_taken_from_an_edge_leaves_the_link_of_the_other() {
+        use cw_design::sketch_geometry::SketchItem;
+        for replaced in [0, 1] {
+            let mut ui = shell();
+            let d = design(&mut ui);
+            d.add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &["1 cm", "1 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+            let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+            d.add_sketch_line(k, [0., -5., 0.], [3., -5., 0.]).unwrap();
+            d.add_sketch_line(k, [0., -9., 0.], [0., -6., 0.]).unwrap();
+            let pattern = d
+                .pattern_bodies_with_guides(
+                    &[0],
+                    BodyPattern::Rectangular {
+                        directions: [[3., 0., 0.], [0., 3., 0.]],
+                        spacing: true,
+                        symmetric: [false; 2],
+                    },
+                    &["2", "2", "3 cm", "4 cm"],
+                    &[],
+                    &[0, 1].map(|i| Some(PatternInput::Line(k, i))),
+                )
+                .unwrap();
+            let (upright, ..) = straight_edges(d, 0)
+                .into_iter()
+                .find(|(_, a, b)| (a[2] - b[2]).abs() > 0.9)
+                .unwrap();
+            edited(&mut ui, pattern, |ui| {
+                let doc = ui.app.documents.active_mut().unwrap();
+                assert!(doc.selection.remove(&curve_pick(k, replaced).entity));
+                doc.selection.add(edge_pick(0, upright));
+            });
+            let d = design(&mut ui);
+            let kept = 1 - replaced;
+            assert_eq!(d.pattern_input(pattern, replaced).unwrap(), None);
+            assert_eq!(
+                d.pattern_input(pattern, kept).unwrap(),
+                Some(PatternInput::Line(k, kept))
+            );
+            // The line that is still linked turns, and the copies with it.
+            let end = SketchItem::Point(SketchPointRef::End(kept));
+            let (from, to) = [([3., -5.], [0., -2.]), ([0., -6.], [-3., -9.])][kept];
+            assert!(d.drag_sketch_item(k, end, from, to).unwrap());
+            let shift = [[0., 3., 0.], [-4., 0., 0.]][kept];
+            let at: Vec<[f64; 3]> = d
+                .body_pattern_matrices(pattern)
+                .unwrap()
+                .iter()
+                .map(|m| m.as_array())
+                .map(|m| [m[3], m[7], m[11]])
+                .collect();
+            assert!(at.iter().any(|q| close(*q, shift)), "{at:?}");
+            // And it all shows again.
+            edited(&mut ui, pattern, |ui| {
+                let doc = ui.app.documents.active().unwrap();
+                assert!(doc.selection.contains(&curve_pick(k, kept).entity));
+                assert_eq!(doc.selection.count(), 3);
+            });
+            let d = design(&mut ui);
+            assert_eq!(
+                d.pattern_input(pattern, kept).unwrap(),
+                Some(PatternInput::Line(k, kept))
+            );
+        }
+    }
+
+    #[test]
     fn a_hole_reopens_on_the_body_it_was_placed_on() {
         let mut ui = shell();
         block(&mut ui);
@@ -2740,7 +2818,7 @@ mod tests {
                 },
                 &["3", "1", "40 mm", "0 mm"],
                 &[2],
-                &[PatternInput::Line(rail, 0)],
+                &[Some(PatternInput::Line(rail, 0))],
             )
             .unwrap();
         let combine = d.add_combine(1, &[2], 0, true).unwrap();
