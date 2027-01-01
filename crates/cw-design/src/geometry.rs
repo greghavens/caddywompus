@@ -705,6 +705,9 @@ pub enum PatternGuide {
     Construction(crate::construction::entity::Target),
     /// A sketch line by entry and creation index.
     Line(u64, usize),
+    /// No link: this direction is the one the layout has, whatever the others are. The
+    /// directions after the last link have no entry at all.
+    Own,
 }
 
 /// Placement of solid instances. The seed always has element id zero.
@@ -1057,7 +1060,7 @@ pub enum FeatureGeometry {
         bodies: Vec<usize>,
         /// Copy transforms driven by the parameters.
         layout: BodyPattern,
-        /// One link per selected direction or the mirror plane.
+        /// The link of each selected direction, or of the mirror plane.
         #[serde(default)]
         guides: Vec<PatternGuide>,
         /// Omitted elements, excluding the original.
