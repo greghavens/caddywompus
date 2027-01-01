@@ -472,6 +472,7 @@ impl Dialog {
                     self.target.ok_or("select a program or setup")?,
                     post,
                     |name| rfd::FileDialog::new().set_file_name(name).save_file(),
+                    &mut crate::saving::confirm,
                 )?
             }
             Request::Generate | Request::Time => {
@@ -729,6 +730,7 @@ impl Shell {
                 doc,
                 |folder, name| dialog(folder).set_file_name(name).save_file(),
                 |folder| dialog(folder).pick_folder(),
+                &mut crate::saving::confirm,
             );
             self.status = match done {
                 Ok(files) => format!("Exported {files}"),
@@ -856,13 +858,15 @@ mod tests {
         assert!(!cam.nc_program_input_bytes(program).unwrap().is_empty());
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("sheet.html");
-        output::export(cam, program, None, |_| Some(path.clone())).unwrap();
+        output::export(cam, program, None, |_| Some(path.clone()), &mut |_| false).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("Top side") && text.contains("T1 "));
         let op = cam.output_operations(program).unwrap()[0];
         cam.set_parameter_expression(op, "stepover", "2 mm")
             .unwrap();
-        assert!(output::export(cam, program, None, |_| Some(path.clone())).is_err());
+        assert!(
+            output::export(cam, program, None, |_| Some(path.clone()), &mut |_| false).is_err()
+        );
         assert_eq!(std::fs::read_to_string(path).unwrap(), text);
         assert!(cam.nc_program_input_bytes(program).is_err());
         let restored = CamDocument::from_native(&cam.to_native().unwrap()).unwrap();
@@ -1059,7 +1063,7 @@ mod tests {
         let file = folder.path().join("part.cli");
         let scene = folder.path().join("part.3mf");
         additive::Action::File
-            .export(cam, model, root, |_| Some(file.clone()))
+            .export(cam, model, root, |_| Some(file.clone()), &mut |_| false)
             .unwrap();
         assert_eq!(
             std::fs::read_to_string(&file)
@@ -1072,7 +1076,7 @@ mod tests {
             supports: true,
             slices: true,
         }
-        .export(cam, model, root, |_| Some(scene.clone()))
+        .export(cam, model, root, |_| Some(scene.clone()), &mut |_| false)
         .unwrap();
         assert!(std::fs::read(&scene).unwrap().starts_with(b"PK"));
         let mut reloaded = CamDocument::from_native(&cam.to_native().unwrap()).unwrap();
