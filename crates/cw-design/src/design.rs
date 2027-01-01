@@ -337,6 +337,26 @@ impl Design {
         {
             return Ok(Vec::new());
         }
+        self.record_missing()
+    }
+
+    /// Commits the records of all features from before this was kept, so that what reads
+    /// the bodies they were given has those, and not the ones at their places by now.
+    pub(crate) fn commit_records(&mut self, label: &str) -> DesignResult<()> {
+        if self.state.ungiven.is_empty() {
+            return Ok(());
+        }
+        let ops = self.record_missing()?;
+        if !ops.is_empty() {
+            self.commit_ops_as(label, true, ops, false)?;
+            self.state.settle_places();
+        }
+        Ok(())
+    }
+
+    /// Makes the records that are missing and returns the operations that do.
+    fn record_missing(&mut self) -> DesignResult<Vec<Op>> {
+        let rolled = self.state.marker < self.state.entries.len();
         let mut recorded = self.record_given()?;
         let behind = |entry: &u64| {
             self.state.pos(*entry) > Some(self.state.marker) && self.state.names_bodies(*entry)
