@@ -31,6 +31,18 @@ pub const IDS: [&str; 6] = [
     "FusionEditDcFeatureCommand",
 ];
 
+/// What a feature stores of an input by its coordinates alone. The dialog shows the entity
+/// that lies there, which may be any of several: the feature was not given that one.
+#[derive(Clone, Copy, Debug)]
+enum Stored {
+    /// A plane, or the place and outward normal of a face.
+    Plane(SketchPlane),
+    /// An axis or direction.
+    Axis([f64; 3], [f64; 3]),
+    /// A point.
+    Point([f64; 3]),
+}
+
 /// The feature edit the open dialog belongs to.
 #[derive(Clone, Debug)]
 pub(crate) struct EditSession {
@@ -46,6 +58,8 @@ pub(crate) struct EditSession {
     axes: Vec<([f64; 3], [f64; 3])>,
     /// A point input stored by its coordinates.
     point: Option<[f64; 3]>,
+    /// The selections shown for inputs the feature stores by coordinates, with those.
+    stored: Vec<(Selection, Stored)>,
     /// The selection the dialog was filled with.
     picks: Vec<Selection>,
     /// The fields a body dialog was filled with.
@@ -173,6 +187,7 @@ impl EditSession {
             plane: None,
             axes: Vec::new(),
             point: None,
+            stored: Vec::new(),
             picks: Vec::new(),
             body_dialog: None,
             pattern: None,
@@ -382,12 +397,14 @@ impl Shell {
                 });
                 let normal = direction.map(|c| -c);
                 // A hole starts on a face, also where a construction plane lies on it.
+                let pick = self.planar_face_pick(
+                    face.and_then(|(slot, f)| Some((inputs.body(slot).ok()?, f))),
+                    *point,
+                    normal,
+                );
+                let plane = SketchPlane::from_normal(*point, normal);
                 Ok(self
-                    .planar_face_pick(
-                        face.and_then(|(slot, f)| Some((inputs.body(slot).ok()?, f))),
-                        *point,
-                        normal,
-                    )
+                    .show_stored(pick, plane.map(Stored::Plane))
                     .or_else(|| self.hold_plane(SketchPlane::from_normal(*point, normal)))
                     .into_iter()
                     .collect())
@@ -506,13 +523,16 @@ impl Shell {
                 suppressed,
             } => {
                 let mut picks = bodies(inputs, seeds)?;
-                let guided = self.guide_picks(guides.len());
+                // What a link names is shown, never something else that lies there; one
+                // whose entity is gone is to be picked again.
+                let guided = self.guide_picks(guides.len()).unwrap_or_default();
                 match layout {
                     BodyPattern::Circular { origin, axis, .. } => {
                         self.circular_dialog(inputs);
-                        picks.extend(match guided {
-                            Some(g) if !g.is_empty() => g,
-                            _ => self.axis_picks(&[(Some(*origin), *axis)]),
+                        picks.extend(if guides.is_empty() {
+                            self.axis_picks(&[(Some(*origin), *axis)])
+                        } else {
+                            guided
                         });
                     }
                     BodyPattern::Rectangular { directions, .. } => {
@@ -522,18 +542,21 @@ impl Shell {
                             .filter(|d| dot(**d, **d) > 0.0)
                             .map(|d| (None, *d))
                             .collect();
-                        picks.extend(match guided {
-                            Some(g) if !g.is_empty() && g.len() == used.len() => g,
-                            _ => self.axis_picks(&used),
-                        });
+                        // The links are those of the first directions.
+                        let linked = guides.len().min(used.len());
+                        picks.extend(guided);
+                        if linked < used.len() {
+                            picks.extend(self.axis_picks(&used[linked..]));
+                        }
                     }
                     BodyPattern::Reflection { origin, normal, .. } => {
                         self.feature_dialog = Some(FeatureDialog::Mirror);
-                        match guided {
-                            Some(g) if !g.is_empty() => picks.extend(g),
-                            _ => picks.extend(self.plane_pick(*origin, *normal, None).or_else(
-                                || self.hold_plane(SketchPlane::from_normal(*origin, *normal)),
-                            )),
+                        if guides.is_empty() {
+                            picks.extend(self.plane_pick(*origin, *normal, None).or_else(|| {
+                                self.hold_plane(SketchPlane::from_normal(*origin, *normal))
+                            }));
+                        } else {
+                            picks.extend(guided);
                         }
                     }
                 }
@@ -682,7 +705,8 @@ impl Shell {
                 });
                 match vertex {
                     Some(i) => {
-                        picks.push(vertex_pick(meshes.vertex_bodies[i], meshes.vertex_ids[i]));
+                        let pick = vertex_pick(meshes.vertex_bodies[i], meshes.vertex_ids[i]);
+                        picks.extend(self.show_stored(Some(pick), Some(Stored::Point(*origin))));
                     }
                     None => {
                         if let Some(session) = self.feature_edit.as_mut() {
@@ -730,6 +754,72 @@ impl Shell {
     /// The construction plane or planar face at a point with a normal (and, when given,
     /// the X axis a sketch or solid placed on it takes).
     fn plane_pick(
+        &mut self,
+        origin: [f64; 3],
+        normal: [f64; 3],
+        x_axis: Option<[f64; 3]>,
+    ) -> Option<Selection> {
+        let pick = self.find_plane(origin, normal, x_axis);
+        let mut plane = SketchPlane::from_normal(origin, normal);
+        if let (Some(p), Some(x)) = (&mut plane, x_axis) {
+            p.x_axis = x;
+            p.y_axis = [
+                normal[1] * x[2] - normal[2] * x[1],
+                normal[2] * x[0] - normal[0] * x[2],
+                normal[0] * x[1] - normal[1] * x[0],
+            ];
+        }
+        self.show_stored(pick, plane.map(Stored::Plane))
+    }
+
+    /// Notes that a selection stands for an input stored by its coordinates.
+    fn show_stored(
+        &mut self,
+        pick: Option<Selection>,
+        stored: Option<Stored>,
+    ) -> Option<Selection> {
+        if let (Some(pick), Some(stored), Some(session)) =
+            (&pick, stored, self.feature_edit.as_mut())
+        {
+            session.stored.push((pick.clone(), stored));
+        }
+        pick
+    }
+
+    /// What the edited feature stores for a selection Edit Feature made by looking for it.
+    fn stored(&self, pick: &Selection) -> Option<Stored> {
+        self.edit_session()?
+            .stored
+            .iter()
+            .find(|(s, _)| s == pick)
+            .map(|(_, stored)| *stored)
+    }
+
+    /// The plane, or the place and normal on a face, a selection stands for.
+    pub(crate) fn stored_plane(&self, pick: &Selection) -> Option<SketchPlane> {
+        match self.stored(pick)? {
+            Stored::Plane(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    /// The axis or direction a selection stands for.
+    pub(crate) fn stored_axis(&self, pick: &Selection) -> Option<([f64; 3], [f64; 3])> {
+        match self.stored(pick)? {
+            Stored::Axis(o, d) => Some((o, d)),
+            _ => None,
+        }
+    }
+
+    /// The point a selection stands for.
+    pub(crate) fn stored_point(&self, pick: &Selection) -> Option<[f64; 3]> {
+        match self.stored(pick)? {
+            Stored::Point(p) => Some(p),
+            _ => None,
+        }
+    }
+
+    fn find_plane(
         &mut self,
         origin: [f64; 3],
         normal: [f64; 3],
@@ -818,9 +908,15 @@ impl Shell {
     /// The axes, sketch lines or straight edges with these points and directions; when one
     /// of them is not there, all of them stay in use as they are stored.
     fn axis_picks(&mut self, axes: &[(Option<[f64; 3]>, [f64; 3])]) -> Vec<Selection> {
-        let found = self.find_axes(axes);
-        if let Some(picks) = found {
-            return picks;
+        if let Some(found) = self.find_axes(axes) {
+            return found
+                .into_iter()
+                .zip(axes)
+                .filter_map(|((at, pick), (origin, direction))| {
+                    let stored = Stored::Axis(origin.unwrap_or(at), *direction);
+                    self.show_stored(Some(pick), Some(stored))
+                })
+                .collect();
         }
         if let Some(session) = self.feature_edit.as_mut() {
             session.axes = axes
@@ -831,7 +927,12 @@ impl Shell {
         Vec::new()
     }
 
-    fn find_axes(&self, axes: &[(Option<[f64; 3]>, [f64; 3])]) -> Option<Vec<Selection>> {
+    /// Where the lines with these points and directions start, and their selections.
+    #[allow(clippy::type_complexity)]
+    fn find_axes(
+        &self,
+        axes: &[(Option<[f64; 3]>, [f64; 3])],
+    ) -> Option<Vec<([f64; 3], Selection)>> {
         use cw_design::construction::{ConstructionEntity, CurveGeometry};
         let design = self.app.documents.active()?.design();
         let mut lines: Vec<([f64; 3], [f64; 3], Selection)> = Vec::new();
@@ -867,7 +968,7 @@ impl Shell {
                 lines
                     .iter()
                     .find(|(o, d, _)| close(*d, *direction) && origin.is_none_or(|p| close(*o, p)))
-                    .map(|(_, _, pick)| pick.clone())
+                    .map(|(o, _, pick)| (*o, pick.clone()))
             })
             .collect()
     }
@@ -913,6 +1014,16 @@ impl Shell {
                     .documents
                     .active()
                     .is_some_and(|d| d.selection.iter().eq(s.picks.iter()))
+        })
+    }
+
+    /// Whether the selection is the one Edit Feature made.
+    pub(crate) fn has_edited_picks(&self) -> bool {
+        self.edit_session().is_some_and(|s| {
+            self.app
+                .documents
+                .active()
+                .is_some_and(|d| d.selection.iter().eq(s.picks.iter()))
         })
     }
 
@@ -1827,6 +1938,136 @@ mod tests {
         run(&mut ui, "EditFeatureCommand", &timeline_entity_id(key));
         assert!(ui.feature_edit.is_none() && ui.status.contains("shift along its axis"));
         assert_eq!(design(&mut ui).feature_geometry(key).unwrap(), before);
+    }
+
+    #[test]
+    fn inputs_keep_their_references_beside_others_that_lie_there() {
+        use cw_design::RevolveAxisInput as Axis;
+        use cw_design::construction::OriginItem;
+        let mut ui = shell();
+        // The block's upright edge at the origin, two sketch lines on it and the Z axis.
+        block(&mut ui);
+        let d = design(&mut ui);
+        let root = d.root_component_key();
+        let [x, z] =
+            [OriginItem::XAxis, OriginItem::ZAxis].map(|a| d.origin_construction(root, a).unwrap());
+        for a in [&x, &z] {
+            d.set_construction_light_bulb(a, true).unwrap();
+        }
+        let upright = |d: &mut Design| {
+            let k = d.add_sketch_on_frame(None, SketchPlane::XZ).unwrap();
+            let y = d.sketch_shapes(k).unwrap().plane.y_axis[2];
+            d.add_sketch_line(k, [0.; 3], [0., y, 0.]).unwrap();
+            k
+        };
+        let (decoy, own) = (upright(d), upright(d));
+        let side = d.add_sketch_on_frame(None, SketchPlane::XZ).unwrap();
+        d.add_sketch_two_point_rectangle(side, [5., 0.], [6., 1.])
+            .unwrap();
+        d.add_sketch_two_point_rectangle(side, [8., 0.], [9., 1.])
+            .unwrap();
+        let (o, up) = ([0.; 3], [0., 0., 1.]);
+        let new = BodyOperation::NewBody;
+        let circular = BodyPattern::Circular {
+            origin: o,
+            axis: up,
+            symmetric: false,
+        };
+        let grid = BodyPattern::Rectangular {
+            directions: [[1., 0., 0.], up],
+            spacing: true,
+            symmetric: [false; 2],
+        };
+        let flip = BodyPattern::Reflection {
+            origin: [0., 0., 0.],
+            normal: up,
+            combine: false,
+        };
+        let on_x = PatternInput::Construction(x);
+        let made = [
+            d.add_revolve_about(side, 0, Axis::Fixed(o, up), "90 deg", None, new)
+                .unwrap(),
+            d.add_revolve_about(side, 0, Axis::Line(own, 0), "90 deg", None, new)
+                .unwrap(),
+            d.move_on_axis(&[1], Axis::Fixed(o, up), "10 deg", true)
+                .unwrap(),
+            d.move_on_axis(&[1], Axis::Line(own, 0), "10 deg", true)
+                .unwrap(),
+            d.pattern_bodies_with_guides(&[1], circular.clone(), &["3", "360 deg"], &[], &[])
+                .unwrap(),
+            d.pattern_bodies_with_guides(
+                &[1],
+                circular,
+                &["3", "360 deg"],
+                &[],
+                &[PatternInput::Line(own, 0)],
+            )
+            .unwrap(),
+            d.pattern_bodies_with_guides(
+                &[1],
+                grid.clone(),
+                &["2", "2", "3 cm", "4 cm"],
+                &[],
+                &[on_x],
+            )
+            .unwrap(),
+            d.pattern_bodies_with_guides(&[1], grid, &["2", "2", "3 cm", "4 cm"], &[], &[])
+                .unwrap(),
+            d.pattern_bodies_with_guides(&[1], flip, &[], &[], &[])
+                .unwrap(),
+        ];
+        let plane = design(&mut ui)
+            .origin_construction(root, OriginItem::XyPlane)
+            .unwrap();
+        design(&mut ui)
+            .set_construction_light_bulb(&plane, true)
+            .unwrap();
+        for (i, key) in made.into_iter().enumerate() {
+            let before = design(&mut ui).feature_geometry(key).unwrap();
+            edited(&mut ui, key, |ui| {
+                if let Some(BodyDialog::Revolve { angle, .. } | BodyDialog::Move { angle, .. }) =
+                    ui.body_dialog.as_mut()
+                {
+                    *angle = "45 deg".to_owned();
+                }
+                match ui.feature_dialog.as_mut() {
+                    Some(FeatureDialog::CircularPattern { angle, .. }) => {
+                        *angle = "180 deg".to_owned();
+                    }
+                    Some(FeatureDialog::RectangularPattern { distance, .. }) => {
+                        distance[0] = "5 cm".to_owned();
+                    }
+                    _ => {}
+                }
+            });
+            let after = design(&mut ui).feature_geometry(key).unwrap();
+            assert_eq!(after, before, "feature {i}");
+        }
+        // Another profile is picked: the axis is still not one of the sketch lines.
+        let revolve = made[0];
+        edited(&mut ui, revolve, |ui| {
+            let doc = ui.app.documents.active_mut().unwrap();
+            let axis: Vec<_> = doc.selection.iter().skip(1).cloned().collect();
+            assert_eq!(axis.len(), 1);
+            doc.selection.replace(profile_pick(side, 1));
+            for a in axis {
+                doc.selection.add(a);
+            }
+        });
+        let Some(FeatureGeometry::Revolve { profile, line, .. }) =
+            design(&mut ui).feature_geometry(revolve).unwrap()
+        else {
+            panic!("a revolve")
+        };
+        assert_eq!((profile, line), (1, None));
+        // The line that lay there can go.
+        design(&mut ui).delete_object(decoy).unwrap();
+        for key in [made[0], made[1], made[2]] {
+            assert_eq!(
+                design(&mut ui).health_state(key).unwrap(),
+                cw_design::HealthState::HealthyFeatureHealthState
+            );
+        }
     }
 
     #[test]
