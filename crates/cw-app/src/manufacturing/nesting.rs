@@ -3,12 +3,14 @@
 //! which calculates the studies and nests selected in the browser.
 use super::library::{LIBRARY, LibraryDialog};
 use super::*;
+use crate::saving::{Ask, Target as FileTarget};
 use cw_cam::nesting::design_source;
 use cw_cam::nesting::dxf::sheet_file_names;
 use cw_cam::nesting::model::{
     NestingAsset, PackagingEntry, StudyRecord, UNLIMITED_INVENTORY, write_double,
 };
 use cw_cam::nesting::settings;
+use cw_design::export::place::Consent;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -701,6 +703,7 @@ pub(super) fn export_selected(
     doc: &mut OpenDocument,
     save: impl FnOnce(Option<&Path>, &str) -> Option<PathBuf>,
     folder: impl FnOnce(Option<&Path>) -> Option<PathBuf>,
+    ask: Ask<'_>,
 ) -> Result<String, String> {
     let units = doc.design().unit_system();
     let selection: Vec<_> = doc.selection.iter().cloned().collect();
@@ -708,29 +711,56 @@ pub(super) fn export_selected(
     let sheets = super::browser::selected_sheets(&cam.nesting, selection.iter());
     let names = sheet_file_names(&sheets.iter().map(|s| s.label.clone()).collect::<Vec<_>>());
     let last = settings::last_export_folder().clone();
-    let paths: Vec<PathBuf> = match names.as_slice() {
+    let mut targets: Vec<FileTarget> = match names.as_slice() {
         [] => return Err("select nest sheets in the browser".into()),
         [name] => save(last.as_deref(), name)
             .map(|p| {
-                if p.extension().is_none() {
-                    p.with_extension("dxf")
-                } else {
-                    p
-                }
+                FileTarget::from(p).renamed(|p| {
+                    if p.extension().is_none() {
+                        p.with_extension("dxf")
+                    } else {
+                        p
+                    }
+                })
             })
             .into_iter()
             .collect(),
         _ => folder(last.as_deref()).map_or_else(Vec::new, |f| {
-            names.iter().map(|name| f.join(name)).collect()
+            // A folder says nothing of the files in it.
+            let names = names.iter();
+            names
+                .map(|name| FileTarget {
+                    path: f.join(name),
+                    consent: Consent::default(),
+                })
+                .collect()
         }),
     };
+    // All the files that are there are asked about at once.
+    let there: Vec<PathBuf> = targets
+        .iter()
+        .flat_map(|t| t.consent.refused([&t.path]))
+        .collect();
+    if !there.is_empty() {
+        let asked = Consent::of(&there);
+        if !ask(&there) {
+            return Err("no file was exported".into());
+        }
+        for t in &mut targets {
+            t.consent.extend(asked.clone());
+        }
+    }
+    let mut paths = Vec::new();
+    for (sheet, target) in sheets.iter().zip(targets) {
+        let name = target.path.display().to_string();
+        let write = |p: &Path| sheet.export_dxf(p, units).map_err(|e| e.message);
+        let ((), path) = target
+            .write(ask, write)
+            .map_err(|e| format!("{name}: {e}"))?;
+        paths.push(path);
+    }
     if paths.is_empty() {
         return Err("no file was exported".into());
-    }
-    for (sheet, path) in sheets.iter().zip(&paths) {
-        sheet
-            .export_dxf(path, units)
-            .map_err(|e| format!("{}: {}", path.display(), e.message))?;
     }
     *settings::last_export_folder() = paths[0].parent().map(Path::to_path_buf);
     settings::persist();
