@@ -278,7 +278,9 @@ impl Design {
     /// feature has the bodies it was given, and puts both back.
     fn at_end<T>(&mut self, with: impl FnOnce(&State) -> T) -> DesignResult<T> {
         self.begin_transaction("delete");
-        let result = self.show_all().map(|_| with(&self.state));
+        let result = self
+            .without_rules(Self::show_all)
+            .map(|_| with(&self.state));
         self.abort_transaction()?;
         result
     }
@@ -417,7 +419,7 @@ impl Design {
                 all.extend(more);
                 // Deleted for a try, to see which features miss an edge or a face.
                 self.begin_transaction("delete");
-                let lost = self.delete_and_follow(&all);
+                let lost = self.without_rules(|d| d.delete_and_follow(&all));
                 self.abort_transaction()?;
                 let lost = lost?;
                 if lost.is_empty() {
@@ -444,13 +446,10 @@ impl Design {
             if picked.is_empty() || picked.iter().any(|i| !self.deletable(*i)) {
                 return Ok(false);
             }
-            self.begin_transaction("delete");
-            if let Err(e) = self.delete_and_follow(&picked) {
-                self.abort_transaction()?;
-                return Err(e);
-            }
-            self.commit_transaction();
-            Ok(true)
+            self.as_one_change("delete", |d| {
+                d.delete_and_follow(&picked)?;
+                Ok(true)
+            })
         })
     }
 
@@ -1200,6 +1199,100 @@ mod tests {
         let mut old = older(&d);
         for key in old.solid_body_keys().into_values().collect::<Vec<_>>() {
             assert!(!old.bodies_are_split(&[key]).unwrap());
+        }
+    }
+
+    #[test]
+    fn configuration_rules_follow_a_deletion_once() {
+        use crate::configurations::rules::manager::ModifyInput;
+        use crate::configurations::rules::model::{
+            ColumnBlock, Condition, GetOperator, IfBlock, Rule, RuleValue, SetOperator, Statement,
+        };
+        // the first body is the one deleted, the second only has something be recorded
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        d.translate_bodies(&[1], ["9 cm", "0 cm", "0 cm"], true)
+            .unwrap();
+        let top = d.create_configured_design().unwrap();
+        let mut columns = vec![{
+            let width = d.entry_parameters(keys[0])[0];
+            let column = d.add_config_parameter_column(&top, width).unwrap();
+            d.config_column_id(&column).unwrap()
+        }];
+        for name in ["stock", "width", "depth"] {
+            let one = crate::types::ValueInput::Expression("10 mm".into());
+            let value = d.add_user_parameter(name, &one, "mm", "").unwrap();
+            let column = d.add_config_parameter_column(&top, value).unwrap();
+            columns.push(d.config_column_id(&column).unwrap());
+        }
+        let block = |column: usize, value: f64| ColumnBlock {
+            block_id: String::new(),
+            column_id: columns[column].clone(),
+            op_code: String::new(),
+            value: Some(RuleValue::Number(value)),
+        };
+        let set = |column| {
+            let mut b = block(column, 2.0);
+            b.set_set_operator(SetOperator::Equals);
+            Statement::Set(b)
+        };
+        let when = |column, value, then| {
+            let mut b = block(column, value);
+            b.set_get_operator(GetOperator::GreaterThan);
+            Statement::If(Box::new(IfBlock {
+                condition: Some(Condition::Get(b)),
+                then_blocks: vec![then],
+                ..IfBlock::default()
+            }))
+        };
+        // Each waits for the one after it, so every run takes one step: c after b after a,
+        // and b only while the first body is there.
+        let bodies = [
+            when(2, 1.5, set(3)),
+            when(1, 1.5, when(0, 0.5, set(2))),
+            set(1),
+        ];
+        let mut input = ModifyInput::create();
+        input.rules = (bodies.into_iter())
+            .map(|body| {
+                let mut rule = Rule::create();
+                rule.body = vec![body];
+                rule
+            })
+            .collect();
+        d.modify_config_rules(&input).unwrap();
+        let now = |d: &Design| -> Vec<f64> {
+            (["stock", "width", "depth"].into_iter())
+                .map(|name| d.user_parameter_by_name(Some(name)).unwrap().unwrap())
+                .map(|v| (d.parameter_value(v).unwrap() * 10.0).round() / 10.0)
+                .collect()
+        };
+        assert_eq!(now(&d), [2.0, 1.0, 1.0]);
+        for mut old in [older(&d), d] {
+            let history = old.history().to_vec();
+            let first = old.timeline_item(0).unwrap().unwrap();
+            let last = old.timeline_item(2).unwrap().unwrap();
+            assert_eq!(old.deletion_dependents(&[first]).unwrap(), []);
+            assert_eq!(old.history(), history);
+            assert!(old.delete_object(first).unwrap());
+            assert_eq!(now(&old), [2.0, 1.0, 1.0]);
+            assert!(old.undo().unwrap());
+            assert_eq!(old.history(), history);
+            // and a deletion does run them, once
+            assert!(old.delete_object(last).unwrap());
+            assert_eq!(now(&old), [2.0, 2.0, 1.0]);
+            assert!(old.undo().unwrap());
+            let (first, last) = (
+                old.timeline_item(0).unwrap().unwrap(),
+                old.timeline_item(2).unwrap().unwrap(),
+            );
+            old.as_one_change("both", |d| {
+                assert!(d.delete_object(last)?);
+                d.delete_object(first)
+            })
+            .unwrap();
+            assert_eq!(now(&old), [2.0, 1.0, 1.0]);
+            assert!(old.undo().unwrap());
+            assert_eq!(old.history(), history);
         }
     }
 }
