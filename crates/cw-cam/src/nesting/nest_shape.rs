@@ -23,7 +23,7 @@ use cw_brep::facet::face::{FaceMesh, FaceSettings, facet_body};
 use cw_brep::{BRepBody, Shadow};
 use cw_clipper::clipper::{ClipType, Clipper, IntPoint, Path, Paths, PolyFillType, PolyType, area};
 use cw_geom::intersect::even_samples;
-use cw_geom::{Curve3D, Surface};
+use cw_geom::{Curve3D, NurbsCurve3, Surface};
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Interval, Matrix4, Point2, Point3, Vector3};
 use cw_topology::FaceId;
@@ -262,22 +262,6 @@ impl Piece {
     }
 }
 
-/// How far (cm) a curve that turns evenly leaves chord `k` of its samples, by how much the
-/// samples turn at the chord's ends.
-fn height_by_turn(p: &[(f64, f64)], k: usize) -> f64 {
-    let chord = |k: usize| (p[k + 1].0 - p[k].0, p[k + 1].1 - p[k].1);
-    let turn = |k: usize| {
-        let (a, b) = (chord(k), chord(k + 1));
-        (a.0 * b.1 - a.1 * b.0).atan2(a.0 * b.0 + a.1 * b.1).abs()
-    };
-    let most = [k.checked_sub(1), (k + 2 < p.len()).then_some(k)]
-        .into_iter()
-        .flatten()
-        .map(turn)
-        .fold(0.0, f64::max);
-    0.5 * chord(k).0.hypot(chord(k).1) * (0.25 * most).tan()
-}
-
 impl Piece {
     /// The area a closed piece goes round.
     fn within(&self) -> f64 {
@@ -296,8 +280,14 @@ impl Piece {
 
     /// Whether a point lies on the piece: on its chords, or on its arc within its sweep.
     fn holds(&self, q: (f64, f64)) -> bool {
+        self.comes_within(q, SAME)
+    }
+
+    /// Whether the piece's chords come within `reach` (cm) of a point; whether a point lies on
+    /// its arc within its sweep.
+    fn comes_within(&self, q: (f64, f64), reach: f64) -> bool {
         match self {
-            Piece::Polyline(p) | Piece::Spline(p) => p.windows(2).enumerate().any(|(k, w)| {
+            Piece::Polyline(p) | Piece::Spline(p) => p.windows(2).any(|w| {
                 let (a, b) = (w[0], w[1]);
                 let (dx, dy) = (b.0 - a.0, b.1 - a.1);
                 let len2 = dx * dx + dy * dy;
@@ -306,7 +296,7 @@ impl Piece {
                 } else {
                     (((q.0 - a.0) * dx + (q.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
                 };
-                (q.0 - a.0 - t * dx).hypot(q.1 - a.1 - t * dy) <= self.reach(k)
+                (q.0 - a.0 - t * dx).hypot(q.1 - a.1 - t * dy) <= reach
             }),
             Piece::Arc {
                 start,
@@ -349,56 +339,6 @@ impl Piece {
                 p.len() > 3 && (a.0 - b.0).hypot(a.1 - b.1) <= SAME
             }
             Piece::Arc { start, end, .. } => start == end,
-        }
-    }
-
-    /// How far (cm) from its chord `k` a point may lie and still be on the piece. A sampled
-    /// curve passes as far from it as it was sampled to or, where that took more samples
-    /// than it may have, as it turns from chord to chord.
-    fn reach(&self, k: usize) -> f64 {
-        match self {
-            Piece::Spline(p) => 1.5 * ELLIPSE_TOLERANCE.max(height_by_turn(p, k)),
-            Piece::Polyline(_) | Piece::Arc { .. } => SAME,
-        }
-    }
-
-    /// No less than the distance (cm) each chord of its samples leaves the piece's exact
-    /// curve, whatever the size of the piece.
-    fn chord_heights(&self) -> Vec<f64> {
-        let p = self.samples();
-        let chords = 0..p.len() - 1;
-        match self {
-            Piece::Arc { radius, .. } => chords
-                .map(|k| {
-                    let half = 0.5 * (p[k + 1].0 - p[k].0).hypot(p[k + 1].1 - p[k].1);
-                    let left = ((radius - half) * (radius + half)).max(0.0).sqrt();
-                    half * half / (radius + left)
-                })
-                .collect(),
-            // Fewer samples than it may have: it was sampled to the tolerance.
-            Piece::Spline(_) if p.len() <= ELLIPSE_MOST_RUNS as usize => {
-                vec![1.5 * ELLIPSE_TOLERANCE; p.len() - 1]
-            }
-            Piece::Spline(_) => chords.map(|k| self.reach(k)).collect(),
-            Piece::Polyline(_) => {
-                let far = (0..p.len())
-                    .max_by(|&i, &j| {
-                        let off = |i: usize| (p[i].0 - p[0].0).hypot(p[i].1 - p[0].1);
-                        off(i).total_cmp(&off(j))
-                    })
-                    .map_or(p[0], |i| p[i]);
-                let (dx, dy) = (far.0 - p[0].0, far.1 - p[0].1);
-                let l = dx.hypot(dy);
-                let straight = p
-                    .iter()
-                    .all(|q| ((q.0 - p[0].0) * dy - (q.1 - p[0].1) * dx).abs() <= 0.1 * SAME * l);
-                if straight {
-                    vec![0.0; p.len() - 1]
-                } else {
-                    // A corner may lie between two samples, half the turn at either.
-                    chords.map(|k| 3.0 * height_by_turn(p, k)).collect()
-                }
-            }
         }
     }
 
@@ -448,7 +388,7 @@ impl Piece {
 
     /// The piece cut at every point of `cuts` that lies inside it, in order along it. A point
     /// at the seam of a closed piece is inside it like any other; one at an end of an open
-    /// piece is not.
+    /// piece is not. Of a sampled curve all `cuts` are known to lie on it, beside its chords.
     fn split(&self, cuts: &[(f64, f64)]) -> Vec<Piece> {
         let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) <= SAME;
         match self {
@@ -494,7 +434,8 @@ impl Piece {
                                 let end = k + 1 == last && near(c, p[last]) && t > 0.5;
                                 let inside =
                                     closed || (k > 0 || t > 0.0) && (k + 1 < last || t < 1.0);
-                                d <= self.reach(k) && inside && !start && !end
+                                let on = matches!(self, Piece::Spline(_)) || d <= SAME;
+                                on && inside && !start && !end
                             })
                             .map(move |(k, t, _)| (k, t, c))
                     })
@@ -620,17 +561,344 @@ fn edge_points(curve: &Curve3D, lo: f64, hi: f64, n: usize) -> Option<Vec<Point3
         .collect()
 }
 
+/// What is certain about where a curve's projection runs between two of its parameters, however
+/// narrow a bend it has there.
+enum Bound {
+    Straight,
+    /// A circle or ellipse `c + u cos t + v sin t` no farther than this (cm) from `c`.
+    Conic(f64),
+    /// Polynomial arcs: the parameters they run between, and each one's control points
+    /// `(w x, w y, w)`, whose hull it cannot leave. The curve keeps within `off` (cm) of them.
+    Arcs {
+        stops: Vec<f64>,
+        nets: Vec<Vec<[f64; 3]>>,
+        period: Option<f64>,
+        off: f64,
+    },
+    Unknown,
+}
+
+impl Bound {
+    fn of(frame: &ShapeFrame, curve: &Curve3D) -> Self {
+        let flat = |w: [f64; 4]| {
+            let o = frame.origin;
+            let d = Vector3::new(w[0] - w[3] * o.x, w[1] - w[3] * o.y, w[2] - w[3] * o.z);
+            [d.dot(frame.x) + w[3] * frame.shift, d.dot(frame.y), w[3]]
+        };
+        let spline = |c: &NurbsCurve3, off: f64| {
+            let r = c.parameter_range();
+            let mut stops: Vec<f64> = c
+                .knots()
+                .iter()
+                .copied()
+                .filter(|&k| k > r.start && k < r.end)
+                .collect();
+            stops.extend([r.start, r.end]);
+            stops.sort_by(f64::total_cmp);
+            stops.dedup();
+            let nets: Vec<Vec<[f64; 3]>> = c
+                .bezier_segments()
+                .into_iter()
+                .map(|net| net.into_iter().map(flat).collect())
+                .collect();
+            // A point of weight zero or less is outside no hull.
+            let sound = nets.iter().all(|n| {
+                !n.is_empty()
+                    && n.iter()
+                        .all(|q| q[2] > 0.0 && q[0].is_finite() && q[1].is_finite())
+            });
+            if nets.len() + 1 != stops.len() || !sound {
+                return Self::Unknown;
+            }
+            Self::Arcs {
+                stops,
+                nets,
+                period: c.period(),
+                off,
+            }
+        };
+        match curve {
+            Curve3D::Line(_) | Curve3D::InfiniteLine(_) => Self::Straight,
+            Curve3D::Arc(_)
+            | Curve3D::Circle(_)
+            | Curve3D::Ellipse(_)
+            | Curve3D::EllipticalArc(_) => conic_of(frame, curve)
+                .map_or(Self::Unknown, |[_, u, v]| Self::Conic(radii_of(u, v).0)),
+            Curve3D::Polyline(c) => {
+                let at: Vec<[f64; 3]> = c
+                    .points()
+                    .iter()
+                    .map(|p| flat([p.x, p.y, p.z, 1.0]))
+                    .collect();
+                Self::Arcs {
+                    stops: polyline_stops(c.points()),
+                    nets: at.windows(2).map(<[_]>::to_vec).collect(),
+                    period: None,
+                    off: 0.0,
+                }
+            }
+            Curve3D::Nurbs(c) => spline(c, 0.0),
+            // It is kept within that distance of its approximation.
+            Curve3D::Projected(c) => spline(c.approximation(), c.fitol()),
+            _ => Self::Unknown,
+        }
+    }
+
+    /// The control points of the arcs the curve follows from `a` to `b`, or `None` where it
+    /// has none.
+    fn arcs_over(&self, a: f64, b: f64) -> Option<Vec<Vec<[f64; 3]>>> {
+        let Self::Arcs {
+            stops,
+            nets,
+            period,
+            ..
+        } = self
+        else {
+            return None;
+        };
+        let (first, last) = (stops[0], stops[stops.len() - 1]);
+        let hair = 1e-9 * (last - first);
+        let mut out = Vec::new();
+        let turns = match period {
+            Some(p) if *p > 0.0 => (
+                ((a - first + hair) / p).floor(),
+                ((b - first - hair) / p).floor(),
+            ),
+            _ if a >= first - hair && b <= last + hair => (0.0, 0.0),
+            _ => return None,
+        };
+        let mut turn = turns.0;
+        while turn <= turns.1 {
+            let by = turn * period.unwrap_or(0.0);
+            let (a, b) = ((a - by).max(first), (b - by).min(last));
+            let from = stops.partition_point(|&s| s <= a).saturating_sub(1);
+            for k in from..nets.len() {
+                let (s, e) = (stops[k], stops[k + 1]);
+                if s >= b && b > a {
+                    break;
+                }
+                let of = |t: f64| ((t - s) / (e - s)).clamp(0.0, 1.0);
+                if e > s {
+                    out.push(between(&nets[k], of(a), of(b)));
+                }
+                if s >= b {
+                    break;
+                }
+            }
+            turn += 1.0;
+        }
+        Some(out)
+    }
+
+    /// No less than the distance (cm) the curve from `a` to `b` gets to from the chord
+    /// between its ends there, and no more than a little or `fine` above it; once it is known
+    /// to be over `enough`, any distance over that. `None` when nothing is certain.
+    fn height(
+        &self,
+        (a, pa): (f64, (f64, f64)),
+        (b, pb): (f64, (f64, f64)),
+        fine: f64,
+        enough: f64,
+    ) -> Option<f64> {
+        let off = match self {
+            Self::Straight => return Some(0.0),
+            // An ellipse is a circle drawn out: so is the sagitta.
+            Self::Conic(far) => {
+                let half = (0.5 * (b - a).abs()).min(std::f64::consts::PI);
+                return Some(2.0 * far * (0.5 * half).sin().powi(2));
+            }
+            Self::Unknown => return None,
+            Self::Arcs { off, .. } => *off,
+        };
+        let (dx, dy) = (pb.0 - pa.0, pb.1 - pa.1);
+        let len2 = dx * dx + dy * dy;
+        let away = |q: &[f64; 3]| {
+            let (x, y) = (q[0] / q[2] - pa.0, q[1] / q[2] - pa.1);
+            let t = if len2 > 0.0 {
+                ((x * dx + y * dy) / len2).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (x - t * dx).hypot(y - t * dy)
+        };
+        let mut left: Vec<(Vec<[f64; 3]>, u32)> =
+            self.arcs_over(a, b)?.into_iter().map(|n| (n, 0)).collect();
+        // The farthest the curve is known to get, and the farthest it may.
+        let mut known = left
+            .iter()
+            .flat_map(|(n, _)| [away(&n[0]), away(&n[n.len() - 1])])
+            .fold(0.0, f64::max);
+        let mut most = 0.0_f64;
+        while let Some((net, halved)) = left.pop() {
+            if known - off > enough {
+                return Some(known);
+            }
+            let far = net.iter().map(away).fold(0.0, f64::max);
+            if far <= fine.max(1.05 * known) || halved >= MOST_HALVINGS {
+                most = most.max(far);
+                continue;
+            }
+            let (one, two) = halves(&net);
+            known = known.max(away(&two[0]));
+            left.push((one, halved + 1));
+            left.push((two, halved + 1));
+        }
+        Some(most + off)
+    }
+
+    /// Whether two curves are one by their control points, run the same way or not.
+    fn is(&self, other: &Self) -> bool {
+        let (
+            Self::Arcs {
+                stops: a,
+                nets: p,
+                off: o1,
+                ..
+            },
+            Self::Arcs {
+                stops: b,
+                nets: q,
+                off: o2,
+                ..
+            },
+        ) = (self, other)
+        else {
+            return false;
+        };
+        let near = |p: &[f64; 3], q: &[f64; 3]| {
+            (p[2] - q[2]).abs() <= 1e-9 * p[2]
+                && (p[0] / p[2] - q[0] / q[2]).hypot(p[1] / p[2] - q[1] / q[2]) <= 0.5 * SAME
+        };
+        let one = |p: &mut dyn Iterator<Item = &[f64; 3]>,
+                   q: &mut dyn Iterator<Item = &[f64; 3]>| {
+            p.zip(q).all(|(p, q)| near(p, q))
+        };
+        // Weights to one scale, and the curves between the same parameters or not.
+        p.len() == q.len()
+            && a.len() == b.len()
+            && o1 + o2 <= 0.5 * SAME
+            && p.iter().zip(q).all(|(p, q)| p.len() == q.len())
+            && (one(&mut p.iter().flatten(), &mut q.iter().flatten())
+                || one(
+                    &mut p.iter().flatten(),
+                    &mut q.iter().rev().flat_map(|n| n.iter().rev()),
+                ))
+    }
+}
+
+/// The accumulated chord lengths a polyline's parameter runs through.
+fn polyline_stops(points: &[Point3]) -> Vec<f64> {
+    let mut at = 0.0;
+    std::iter::once(0.0)
+        .chain(points.windows(2).map(|w| {
+            at += w[0].distance_to(w[1]);
+            at
+        }))
+        .collect()
+}
+
+/// The control points of both halves of a polynomial arc.
+fn halves(net: &[[f64; 3]]) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    parted(net, 0.5)
+}
+
+/// The control points of a polynomial arc's parts before and after `t`.
+fn parted(net: &[[f64; 3]], t: f64) -> (Vec<[f64; 3]>, Vec<[f64; 3]>) {
+    let mut c = net.to_vec();
+    let mut before = Vec::with_capacity(c.len());
+    for n in (1..=c.len()).rev() {
+        before.push(c[0]);
+        for i in 1..n {
+            for x in 0..3 {
+                c[i - 1][x] += (c[i][x] - c[i - 1][x]) * t;
+            }
+        }
+    }
+    (before, c)
+}
+
+/// The control points of a polynomial arc's part from `s` to `t`.
+fn between(net: &[[f64; 3]], s: f64, t: f64) -> Vec<[f64; 3]> {
+    let head = if t < 1.0 {
+        parted(net, t).0
+    } else {
+        net.to_vec()
+    };
+    if s > 0.0 && t > 0.0 {
+        parted(&head, (s / t).min(1.0)).1
+    } else {
+        head
+    }
+}
+
+/// A circle's or ellipse's projection `c + u cos t + v sin t`.
+fn conic_of(frame: &ShapeFrame, curve: &Curve3D) -> Option<[(f64, f64); 3]> {
+    let round = |c: Point3, x: Vector3, n: Vector3, r: f64| (c, x * r, n.cross(x) * r);
+    let (c, a, b) = match curve {
+        Curve3D::Circle(k) => round(k.center(), k.reference_vector(), k.normal(), k.radius()),
+        Curve3D::Arc(k) => round(k.center(), k.reference_vector(), k.normal(), k.radius()),
+        Curve3D::Ellipse(k) => (
+            k.center(),
+            k.major_axis() * k.major_radius(),
+            k.minor_axis() * k.minor_radius(),
+        ),
+        Curve3D::EllipticalArc(k) => (
+            k.center(),
+            k.major_axis() * k.major_radius(),
+            k.minor_axis() * k.minor_radius(),
+        ),
+        _ => return None,
+    };
+    let flat = |v: Vector3| (v.dot(frame.x), v.dot(frame.y));
+    Some([frame.project(c), flat(a), flat(b)])
+}
+
 /// The edge's projection, or `None` for an edge that projects to a point or cannot be evaluated.
 pub(super) fn project_edge(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64) -> Option<Piece> {
-    let pts = edge_points(curve, lo, hi, CURVE_SAMPLES)?;
+    project_curve(frame, curve, lo, hi).map(|(piece, _)| piece)
+}
+
+/// The edge's projection and for every chord of its samples a distance (cm) the curve is sure
+/// not to leave it by: infinite where nothing is sure.
+fn project_curve(
+    frame: &ShapeFrame,
+    curve: &Curve3D,
+    lo: f64,
+    hi: f64,
+) -> Option<(Piece, Vec<f64>)> {
+    let bound = Bound::of(frame, curve);
+    // A straight edge needs its ends.
+    let steps = match curve {
+        Curve3D::Line(_) | Curve3D::InfiniteLine(_) => 1,
+        _ => CURVE_SAMPLES,
+    };
+    let pts = edge_points(curve, lo, hi, steps)?;
     let samples: Vec<_> = pts.iter().map(|&p| frame.project(p)).collect();
     let extent = samples
         .iter()
         .map(|&(x, y)| (x - samples[0].0).hypot(y - samples[0].1))
         .fold(0.0, f64::max);
-    if extent <= SAME {
+    if extent <= SAME
+        && bound
+            .height(
+                (lo, samples[0]),
+                (hi, samples[0]),
+                0.1 * SAME,
+                f64::INFINITY,
+            )
+            .is_none_or(|h| h <= 2.0 * SAME)
+    {
         return None;
     }
+    // Of `n` equal steps.
+    let even = |n: usize| {
+        let (a, b) = ((lo, samples[0]), (lo + (hi - lo) / n as f64, samples[0]));
+        let height = match bound {
+            Bound::Conic(_) => bound.height(a, b, 0.0, f64::INFINITY),
+            _ => None,
+        };
+        vec![height.unwrap_or(f64::INFINITY); n]
+    };
     let circular = |center: Point3, normal: Vector3, radius: f64, whole: bool| {
         let parallel = normal.normalized().cross(frame.normal).length() <= 1e-12;
         parallel.then(|| Piece::Arc {
@@ -648,10 +916,20 @@ pub(super) fn project_edge(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64
     };
     let arc = match curve {
         Curve3D::Line(_) | Curve3D::InfiniteLine(_) => {
-            return Some(Piece::Polyline(vec![
-                samples[0],
-                samples[samples.len() - 1],
-            ]));
+            let ends = vec![samples[0], samples[samples.len() - 1]];
+            return Some((Piece::Polyline(ends), vec![0.0]));
+        }
+        Curve3D::Polyline(c) => {
+            let stops = polyline_stops(c.points());
+            let inner = stops
+                .iter()
+                .zip(c.points())
+                .filter(|(t, _)| **t > lo && **t < hi);
+            let mut points = vec![samples[0]];
+            points.extend(inner.map(|(_, p)| frame.project(*p)));
+            points.push(samples[samples.len() - 1]);
+            let chords = points.len() - 1;
+            return Some((Piece::Polyline(points), vec![0.0; chords]));
         }
         Curve3D::Arc(a) => circular(a.center(), a.normal(), a.radius(), false),
         // A whole circle ends where it starts.
@@ -659,7 +937,7 @@ pub(super) fn project_edge(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64
         _ => None,
     };
     if let Some(arc) = arc {
-        return Some(arc);
+        return Some((arc, even(CURVE_SAMPLES)));
     }
     // A circle seen at a slant and an ellipse project to an ellipse.
     if matches!(
@@ -667,20 +945,22 @@ pub(super) fn project_edge(frame: &ShapeFrame, curve: &Curve3D, lo: f64, hi: f64
         Curve3D::Arc(_) | Curve3D::Circle(_) | Curve3D::Ellipse(_) | Curve3D::EllipticalArc(_)
     ) {
         if let Some(points) = ellipse_samples(frame, curve, lo, hi) {
-            return Some(Piece::Spline(points));
+            let heights = even(points.len() - 1);
+            return Some((Piece::Spline(points), heights));
         }
         // seen edge on, it runs straight to where it turns back and on to its end
         if let Some(points) = edge_on_turns(frame, curve, lo, hi) {
-            return Some(Piece::Polyline(points));
+            let chords = points.len() - 1;
+            return Some((Piece::Polyline(points), vec![SAME; chords]));
         }
     }
     // A free-form curve is sampled where it bends.
     if matches!(curve, Curve3D::Nurbs(_) | Curve3D::Projected(_))
-        && let Some(points) = adaptive_samples(frame, curve, lo, hi)
+        && let Some((points, heights)) = adaptive_samples(frame, curve, &bound, lo, hi)
     {
-        return Some(Piece::Spline(points));
+        return Some((Piece::Spline(points), heights));
     }
-    Some(Piece::Polyline(samples))
+    Some((Piece::Polyline(samples), vec![f64::INFINITY; CURVE_SAMPLES]))
 }
 
 /// The most times an interval is halved.
@@ -689,19 +969,27 @@ const MOST_HALVINGS: u32 = 20;
 const NARROWEST: f64 = 1e-9;
 /// Where, besides its middle, an interval is checked against its chord.
 const CHECK_AT: f64 = 0.689_736_281_928_7;
+/// How many tolerances from its chord a curve may get between the places it is checked at.
+const BETWEEN: f64 = 2.0;
 
 /// The in-plane samples of a curve from `lo` to `hi`, as a free-form curve is sampled: an
 /// interval is halved, at most twenty times over, until the curve at its middle and at
-/// 0.31 and 0.69 of the way along lies within the tolerance of its chord.
+/// 0.31 and 0.69 of the way along lies within the tolerance of its chord, and is sure to stay
+/// within [`BETWEEN`] tolerances of it everywhere else: a bend can be narrower than what lies
+/// between those places. With them goes the distance it is sure to keep to each chord.
+#[allow(clippy::type_complexity)]
 fn adaptive_samples(
     frame: &ShapeFrame,
     curve: &Curve3D,
+    bound: &Bound,
     lo: f64,
     hi: f64,
-) -> Option<Vec<(f64, f64)>> {
+) -> Option<(Vec<(f64, f64)>, Vec<f64>)> {
     struct Sampler<'a> {
         at: &'a dyn Fn(f64) -> Option<(f64, f64)>,
+        bound: &'a Bound,
         out: Vec<(f64, f64)>,
+        heights: Vec<f64>,
     }
     impl Sampler<'_> {
         fn halve(
@@ -710,7 +998,13 @@ fn adaptive_samples(
             (b, pb): (f64, (f64, f64)),
             depth: u32,
         ) -> Option<()> {
+            let height = |enough: f64| {
+                let fine = 0.05 * ELLIPSE_TOLERANCE;
+                self.bound.height((a, pa), (b, pb), fine, enough)
+            };
             if depth > MOST_HALVINGS || b - a < NARROWEST {
+                let height = height(f64::INFINITY).unwrap_or(f64::INFINITY);
+                self.heights.push(height);
                 return Some(());
             }
             let off = |q: (f64, f64), t: f64| {
@@ -723,7 +1017,11 @@ fn adaptive_samples(
                 && off((self.at)(a + (b - a) * (1.0 - CHECK_AT))?, 1.0 - CHECK_AT)
                     < ELLIPSE_TOLERANCE
                 && off((self.at)(a + (b - a) * CHECK_AT)?, CHECK_AT) < ELLIPSE_TOLERANCE;
-            if !flat {
+            let most = BETWEEN * ELLIPSE_TOLERANCE;
+            let height = if flat { height(most) } else { None };
+            if flat && height.is_none_or(|h| h <= most) {
+                self.heights.push(height.unwrap_or(f64::INFINITY));
+            } else {
                 self.halve((a, pa), (m, pm), depth + 1)?;
                 self.out.push(pm);
                 self.halve((m, pm), (b, pb), depth + 1)?;
@@ -735,11 +1033,13 @@ fn adaptive_samples(
     let (pa, pb) = (at(lo)?, at(hi)?);
     let mut sampler = Sampler {
         at: &at,
+        bound,
         out: vec![pa],
+        heights: Vec::new(),
     };
     sampler.halve((lo, pa), (hi, pb), 1)?;
     sampler.out.push(pb);
-    Some(sampler.out)
+    Some((sampler.out, sampler.heights))
 }
 
 /// An elliptical curve (`p(t) = c + u cos t + v sin t`) seen edge on, from `lo` to `hi`: its
@@ -786,6 +1086,20 @@ const ELLIPSE_TOLERANCE: f64 = 0.001;
 /// The most runs an ellipse is sampled into.
 const ELLIPSE_MOST_RUNS: i32 = 1500;
 
+/// The radii of `u cos t + v sin t`: the square roots of the extremes of its square.
+fn radii_of(u: (f64, f64), v: (f64, f64)) -> (f64, f64) {
+    let (uu, vv, uv) = (
+        u.0 * u.0 + u.1 * u.1,
+        v.0 * v.0 + v.1 * v.1,
+        u.0 * v.0 + u.1 * v.1,
+    );
+    let spread = ((uu - vv) * (uu - vv) + 4.0 * uv * uv).sqrt();
+    (
+        ((uu + vv + spread) / 2.0).sqrt(),
+        ((uu + vv - spread) / 2.0).max(0.0).sqrt(),
+    )
+}
+
 /// The in-plane samples of an elliptical curve (`p(t) = c + u cos t + v sin t`) from `lo` to
 /// `hi`, as an ellipse is sampled: equal parameter steps, each turning no more than a third
 /// of a turn and no more than the major radius allows within the tolerance. `None` for a
@@ -805,15 +1119,7 @@ fn ellipse_samples(
     let center = ((a.0 + c.0) / 2.0, (a.1 + c.1) / 2.0);
     let u = (a.0 - center.0, a.1 - center.1);
     let v = (b.0 - center.0, b.1 - center.1);
-    // the radii: the square roots of the extremes of |u cos t + v sin t|²
-    let (uu, vv, uv) = (
-        u.0 * u.0 + u.1 * u.1,
-        v.0 * v.0 + v.1 * v.1,
-        u.0 * v.0 + u.1 * v.1,
-    );
-    let spread = ((uu - vv) * (uu - vv) + 4.0 * uv * uv).sqrt();
-    let major = ((uu + vv + spread) / 2.0).sqrt();
-    let minor = ((uu + vv - spread) / 2.0).max(0.0).sqrt();
+    let (major, minor) = radii_of(u, v);
     if minor <= SAME {
         return None;
     }
@@ -851,6 +1157,7 @@ fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<(Pat
     let f = body.face(face)?;
     let mut loops: Paths = Vec::new();
     let mut strips: Paths = Vec::new();
+    let mut sound = true;
     for &lp in &f.loops {
         let mut ring: Path = Vec::new();
         for &co in topo.loop_coedges(lp) {
@@ -860,10 +1167,10 @@ fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<(Pat
                 continue;
             };
             let r = edge.range.unwrap_or_else(|| curve.parameter_range());
-            let mut pts = match project_edge(frame, curve, r.start, r.end) {
-                Some(piece) => {
-                    let heights = piece.chord_heights();
-                    if heights.iter().any(|&h| h > 0.0) {
+            let mut pts = match project_curve(frame, curve, r.start, r.end) {
+                Some((piece, heights)) => {
+                    sound &= heights.iter().all(|h| h.is_finite());
+                    if sound && heights.iter().any(|&h| h > 0.0) {
                         strips.extend(strips_along(piece.samples(), &heights));
                     }
                     piece.samples().to_vec()
@@ -900,7 +1207,9 @@ fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<(Pat
         .flatten()
     };
     let whole = less(&Paths::new())?;
-    let sure = if strips.is_empty() {
+    let sure = if !sound {
+        Paths::new()
+    } else if strips.is_empty() {
         whole.clone()
     } else {
         less(&strips).unwrap_or_default()
@@ -1148,6 +1457,38 @@ struct Track<'a> {
     /// How far (cm) the curve may lie from the one it stands for: a spline surface's
     /// silhouette is followed by straight steps.
     slack: f64,
+    /// How far (cm) the curve is sure not to get from the chord of each step.
+    bulges: Vec<f64>,
+    bound: Bound,
+    /// The same for the chords of the samples of the piece it belongs to.
+    heights: Vec<f64>,
+}
+
+/// More than a curve nothing certain is known of bulges over step `k`, turning there as it does
+/// between the steps beside it.
+fn bulge_by_bend(places: &[(f64, (f64, f64))], k: usize) -> f64 {
+    let last = places.len() - 1;
+    let bend = |i: usize| {
+        if i == 0 || i >= last {
+            return 0.0;
+        }
+        let (a, b, c) = (places[i - 1].1, places[i].1, places[i + 1].1);
+        (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1)
+    };
+    0.5 * (bend(k) + bend(k + 1))
+}
+
+/// A curve as a candidate for the outline: its projection and the curve it is that of.
+fn candidate<'a>(
+    frame: &ShapeFrame,
+    curve: &Curve3D,
+    (lo, hi): (f64, f64),
+    fold: Option<&'a Surface>,
+) -> Option<(Piece, Track<'a>)> {
+    let (piece, heights) = project_curve(frame, curve, lo, hi)?;
+    let mut track = Track::new(frame, curve, lo, hi, fold)?;
+    track.heights = heights;
+    Some((piece, track))
 }
 
 /// Steps of a track boxed together.
@@ -1181,13 +1522,52 @@ impl<'a> Track<'a> {
             })
             .collect();
         params.push(hi);
-        let places = params
+        if let Curve3D::Polyline(c) = curve {
+            params = vec![lo, hi];
+            let inner = polyline_stops(c.points());
+            params.extend(inner.into_iter().filter(|t| *t > lo && *t < hi));
+            params.sort_by(f64::total_cmp);
+        }
+        let bound = Bound::of(frame, curve);
+        let mut places = params
             .into_iter()
             .map(|t| {
                 let p = curve.evaluate(t, 0).ok()?.point;
                 Some((t, frame.project(p)))
             })
             .collect::<Option<Vec<_>>>()?;
+        // No step hides a bend.
+        let step = |a, b| bound.height(a, b, 0.25 * ELLIPSE_TOLERANCE, ELLIPSE_TOLERANCE);
+        if matches!(bound, Bound::Arcs { .. }) {
+            let mut fine = vec![places[0]];
+            for w in places.windows(2) {
+                let mut left = vec![(w[1], 0)];
+                while let Some((b, halved)) = left.pop() {
+                    let a = fine[fine.len() - 1];
+                    let mid = 0.5 * (a.0 + b.0);
+                    if halved < MOST_HALVINGS
+                        && mid > a.0
+                        && mid < b.0
+                        && step(a, b).is_some_and(|h| h > ELLIPSE_TOLERANCE)
+                    {
+                        let p = curve.evaluate(mid, 0).ok()?.point;
+                        left.push((b, halved + 1));
+                        left.push(((mid, frame.project(p)), halved + 1));
+                    } else {
+                        fine.push(b);
+                    }
+                }
+            }
+            places = fine;
+        }
+        let bulges = (0..places.len() - 1)
+            .map(|k| {
+                let fine = 0.25 * ELLIPSE_TOLERANCE;
+                bound
+                    .height(places[k], places[k + 1], fine, f64::INFINITY)
+                    .unwrap_or_else(|| bulge_by_bend(&places, k))
+            })
+            .collect();
         let mut track = Self {
             curve: curve.clone(),
             lo,
@@ -1196,6 +1576,9 @@ impl<'a> Track<'a> {
             places,
             runs: Vec::new(),
             slack: 10.0 * SAME,
+            bulges,
+            bound,
+            heights: Vec::new(),
         };
         let steps = track.places.len() - 1;
         track.runs = (0..steps.div_ceil(RUN))
@@ -1232,20 +1615,10 @@ impl<'a> Track<'a> {
         (b.2 - b.0).hypot(b.3 - b.1) / 32.0
     }
 
-    /// The box of the curve over step `k`: the chord's, wider by more than a curve that
-    /// turns as it does between the steps beside it can bulge.
+    /// The box of the curve over step `k`: the chord's, wider by as much as it can bulge.
     fn step_box(&self, k: usize) -> Box2 {
-        let p = |i: usize| self.places[i].1;
-        let last = self.places.len() - 1;
-        let bend = |i: usize| {
-            if i == 0 || i >= last {
-                return 0.0;
-            }
-            let (a, b, c) = (p(i - 1), p(i), p(i + 1));
-            (a.0 - 2.0 * b.0 + c.0).hypot(a.1 - 2.0 * b.1 + c.1)
-        };
-        let bulge = 0.5 * (bend(k) + bend(k + 1)) + 1e-9;
-        let b = box_of(&[p(k), p(k + 1)]);
+        let bulge = self.bulges[k] + 1e-9;
+        let b = box_of(&[self.places[k].1, self.places[k + 1].1]);
         (b.0 - bulge, b.1 - bulge, b.2 + bulge, b.3 + bulge)
     }
 
@@ -1258,6 +1631,36 @@ impl<'a> Track<'a> {
         ))
     }
 
+    /// Whether all of the curve lies on another: points of it no farther apart than it
+    /// stays this near the chords between them.
+    fn lies_on(&self, other: &Track<'_>, frame: &ShapeFrame) -> bool {
+        let fine = 10.0 * SAME;
+        let on = |q: (f64, f64)| {
+            other
+                .nearest(frame, q)
+                .is_some_and(|(p, _)| (p.0 - q.0).hypot(p.1 - q.1) <= SAME)
+        };
+        self.places.windows(2).all(|w| {
+            let mut left = vec![(w[0], w[1], 0)];
+            while let Some((a, b, halved)) = left.pop() {
+                if !on(b.1) {
+                    return false;
+                }
+                let flat = self.bound.height(a, b, 0.5 * fine, fine);
+                if halved >= MOST_HALVINGS || flat.is_none_or(|h| h <= fine) {
+                    continue;
+                }
+                let mid = 0.5 * (a.0 + b.0);
+                let Some((p, _)) = self.at(frame, mid) else {
+                    return false;
+                };
+                left.push((a, (mid, p), halved + 1));
+                left.push(((mid, p), b, halved + 1));
+            }
+            true
+        })
+    }
+
     /// Whether the curve passes through a point.
     fn passes(&self, frame: &ShapeFrame, q: (f64, f64)) -> bool {
         let here = (q.0, q.1, q.0, q.1);
@@ -1268,33 +1671,6 @@ impl<'a> Track<'a> {
             .is_some_and(|(p, _)| (p.0 - q.0).hypot(p.1 - q.1) <= self.slack)
     }
 
-    /// A circle's or ellipse's projection `c + u cos t + v sin t`.
-    fn conic(&self, frame: &ShapeFrame) -> Option<[(f64, f64); 3]> {
-        let (c, a, b) = match &self.curve {
-            Curve3D::Circle(k) => {
-                let (x, n) = (k.reference_vector(), k.normal());
-                (k.center(), x * k.radius(), n.cross(x) * k.radius())
-            }
-            Curve3D::Arc(k) => {
-                let (x, n) = (k.reference_vector(), k.normal());
-                (k.center(), x * k.radius(), n.cross(x) * k.radius())
-            }
-            Curve3D::Ellipse(k) => (
-                k.center(),
-                k.major_axis() * k.major_radius(),
-                k.minor_axis() * k.minor_radius(),
-            ),
-            Curve3D::EllipticalArc(k) => (
-                k.center(),
-                k.major_axis() * k.major_radius(),
-                k.minor_axis() * k.minor_radius(),
-            ),
-            _ => return None,
-        };
-        let flat = |v: Vector3| (v.dot(frame.x), v.dot(frame.y));
-        Some([frame.project(c), flat(a), flat(b)])
-    }
-
     /// Where a circle's or ellipse's projection crosses the line from `p` to `q`: the two
     /// roots of a quadratic, however slight the angle.
     fn line_crossings(
@@ -1303,7 +1679,7 @@ impl<'a> Track<'a> {
         p: (f64, f64),
         q: (f64, f64),
     ) -> Option<Vec<(f64, f64)>> {
-        let [c, u, v] = self.conic(frame)?;
+        let [c, u, v] = conic_of(frame, &self.curve)?;
         let l = (q.0 - p.0).hypot(q.1 - p.1);
         let d = ((q.0 - p.0) / l, (q.1 - p.1) / l);
         // Across the line: a cos t + b sin t = h.
@@ -1521,7 +1897,13 @@ fn same_course(frame: &ShapeFrame, a: &(Piece, Track<'_>), b: &(Piece, Track<'_>
             .step_by((s.len() / 16).max(1))
             .all(|&c| track.nearest(frame, c).is_some_and(|(p, _)| near(p, c)))
     };
-    on(p, &b.1) && on(q, &a.1)
+    if !(on(p, &b.1) && on(q, &a.1)) {
+        return false;
+    }
+    // Two conics with as many points in common are one, and so are curves with the same
+    // control points. Any others may part between those places.
+    let conics = matches!((&a.1.bound, &b.1.bound), (Bound::Conic(_), Bound::Conic(_)));
+    conics || a.1.bound.is(&b.1.bound) || (a.1.lies_on(&b.1, frame) && b.1.lies_on(&a.1, frame))
 }
 
 /// The point of a surface near `p` where its normal is at right angles to the view: a
@@ -1642,13 +2024,13 @@ impl Cover {
         })
     }
 
-    /// Whether no part of a piece can be on the outline.
-    fn hides_piece(&self, piece: &Piece) -> bool {
+    /// Whether no part of a piece, as far from its chords as `heights`, can be on the outline.
+    fn hides_piece(&self, piece: &Piece, heights: &[f64]) -> bool {
         piece
             .samples()
             .windows(2)
-            .zip(piece.chord_heights())
-            .all(|(w, h)| self.hides(w[0], w[1], h + CLEAR))
+            .zip(heights)
+            .all(|(w, h)| h.is_finite() && self.hides(w[0], w[1], h + CLEAR))
     }
 
     /// Whether both sides of a place where two pieces cross are hidden.
@@ -1909,10 +2291,8 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             {
                 let r = edge.range.unwrap_or_else(|| curve.parameter_range());
                 let fold = body.face(face).map(|f| &f.surface);
-                if let Some(piece) = project_edge(frame, curve, r.start, r.end)
-                    && let Some(track) = Track::new(frame, curve, r.start, r.end, fold)
-                {
-                    silhouettes.push((piece, track));
+                if let Some(c) = candidate(frame, curve, (r.start, r.end), fold) {
+                    silhouettes.push(c);
                     any = true;
                 }
             }
@@ -1945,11 +2325,7 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             continue;
         };
         let r = edge.range.unwrap_or_else(|| curve.parameter_range());
-        if let Some(piece) = project_edge(frame, curve, r.start, r.end)
-            && let Some(track) = Track::new(frame, curve, r.start, r.end, None)
-        {
-            candidates.push((piece, track));
-        }
+        candidates.extend(candidate(frame, curve, (r.start, r.end), None));
     }
     candidates.extend(silhouettes);
     // A surface split into faces gives its silhouette once for each, and the rims of a
@@ -1978,7 +2354,7 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
     let flat = folded.is_empty();
     let seen: Vec<bool> = candidates
         .iter()
-        .map(|(piece, _)| !flat || !cover.hides_piece(piece))
+        .map(|(piece, track)| !flat || !cover.hides_piece(piece, &track.heights))
         .collect();
     let shared = shared_crossings(frame, &candidates, &seen, |a, b, c| {
         flat && cover.hides_crossing(a, b, c)
@@ -2057,10 +2433,12 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
     for piece in kept.iter().flat_map(|(p, i)| {
         if matches!(p, Piece::Spline(_)) {
             // An end that only lies near the samples is another curve's.
+            let track = &candidates[*i].1;
+            let reach = track.heights.iter().copied().fold(SAME, f64::max) + SAME;
             let own: Vec<(f64, f64)> = cuts
                 .iter()
                 .copied()
-                .filter(|&c| p.holds(c) && candidates[*i].1.passes(frame, c))
+                .filter(|&c| p.comes_within(c, reach) && track.passes(frame, c))
                 .collect();
             p.split(&own)
         } else {
@@ -3596,6 +3974,219 @@ mod tests {
                 scope.spawn(move || check_leaning_face(size));
             }
         });
+    }
+
+    /// A spline along x from 0 to `size` at y = 0, with a relief `deep` cm deep round each of
+    /// the places in `at` (fractions of it, and half widths), and `spans` even spans besides.
+    fn edge_with_reliefs(size: f64, deep: f64, at: &[(f64, f64)], spans: usize) -> Curve3D {
+        let mut knots: Vec<f64> = (1..spans).map(|k| k as f64 / spans as f64).collect();
+        for (c, w) in at {
+            knots.extend([1.0, 0.9, 0.8, 0.7, 0.6].map(|d| c - d * w));
+            knots.extend([0.6, 0.7, 0.8, 0.9, 1.0].map(|d| c + d * w));
+        }
+        knots.sort_by(f64::total_cmp);
+        let knots = [vec![0.0; 4], knots, vec![1.0; 4]].concat();
+        // Control points over the averages of their knots keep x even along the parameter.
+        let points: Vec<Point3> = (0..knots.len() - 4)
+            .map(|i| {
+                let x = (knots[i + 1] + knots[i + 2] + knots[i + 3]) / 3.0;
+                let low = at
+                    .iter()
+                    .any(|(c, w)| knots[i] >= c - 1.0001 * w && knots[i + 4] <= c + 1.0001 * w);
+                Point3::new(size * x, if low { deep } else { 0.0 }, 0.0)
+            })
+            .collect();
+        Curve3D::Nurbs(
+            cw_geom::NurbsCurve3::create_non_rational(&points, 3, &knots, false).expect("a spline"),
+        )
+    }
+
+    /// Level faces, each at its height within its edges, given one after the other.
+    fn level_faces(faces: Vec<(f64, Vec<Curve3D>)>) -> BRepBody {
+        let mut topo = Topology::new();
+        let body = topo.add_body();
+        for (z, edges) in faces {
+            let lump = topo.add_lump(body).expect("a body");
+            let shell = topo.add_shell(lump, false).expect("a lump");
+            let plane = Plane::create(Point3::new(0.0, 0.0, z), Vector3::Z).expect("a plane");
+            let face = topo
+                .add_face(Surface::Plane(plane), shell)
+                .expect("a shell");
+            let id = topo.add_loop(face).expect("a face");
+            let n = edges.len();
+            let corners: Vec<VertexId> = edges
+                .iter()
+                .map(|e| {
+                    let r = e.parameter_range();
+                    topo.add_vertex(e.evaluate(r.start, 0).expect("a start").point)
+                })
+                .collect();
+            for (k, e) in edges.into_iter().enumerate() {
+                let edge = topo
+                    .add_edge(e, corners[k], corners[(k + 1) % n])
+                    .expect("its ends");
+                topo.add_coedge(edge, id, true).expect("an edge");
+            }
+        }
+        BRepBody::from_built_topology(topo)
+    }
+
+    /// A plate `size` cm long with reliefs in its front edge and over each a tab half as wide
+    /// that comes to within `front` of the edge's line: every tab's front is cut.
+    fn check_reliefs(size: f64, deep: f64, front: f64, at: &[(f64, f64)], spans: usize) {
+        let to = |a: (f64, f64), b: (f64, f64), z: f64| {
+            let p = |(x, y)| Point3::new(x, y, z);
+            Curve3D::Line(Line3D::create(p(a), p(b)).expect("a line"))
+        };
+        let back = 0.5 * size;
+        let mut faces = vec![(
+            0.0,
+            vec![
+                edge_with_reliefs(size, deep, at, spans),
+                to((size, 0.0), (size, back), 0.0),
+                to((size, back), (0.0, back), 0.0),
+                to((0.0, back), (0.0, 0.0), 0.0),
+            ],
+        )];
+        for (c, w) in at {
+            let (a, b) = (size * (c - 0.5 * w), size * (c + 0.5 * w));
+            let corners = [(a, front), (b, front), (b, 0.4 * size), (a, 0.4 * size)];
+            let sides = (0..4).map(|k| to(corners[k], corners[(k + 1) % 4], 1.0));
+            faces.push((1.0, sides.collect()));
+        }
+        let shape = nest_shape(&level_faces(faces), &plan_view());
+        let what = format!("{size} {deep} {front} {at:?} {spans}");
+        let (mut ends, mut fronts) = (Vec::new(), Vec::new());
+        for s in &shape.segments {
+            let (a, b) = match s {
+                NestSegment::Line { start, end, .. } => {
+                    if (start.1 - end.1).abs() < 1e-9 && (start.1 - 10.0 * front).abs() < 1e-6 {
+                        fronts.push((start.0.min(end.0), start.0.max(end.0)));
+                    }
+                    (start, end)
+                }
+                NestSegment::Spline { start, end, .. } => (start, end),
+                NestSegment::Arc { .. } => panic!("{s:?}"),
+            };
+            ends.extend([*a, *b]);
+        }
+        fronts.sort_by(|a, b| a.0.total_cmp(&b.0));
+        assert_eq!(fronts.len(), at.len(), "{what}: {fronts:?}");
+        for ((a, b), (c, w)) in fronts.iter().zip(at) {
+            let (from, to) = (10.0 * size * (c - 0.5 * w), 10.0 * size * (c + 0.5 * w));
+            assert!(
+                (a - from).abs() + (b - to).abs() < 1e-6,
+                "{what}: {fronts:?}"
+            );
+        }
+        // The front, its tabs' fronts and both sides of each, and three sides more.
+        assert_eq!(shape.segments.len(), 4 + 4 * at.len(), "{what}: {ends:?}");
+        for e in &ends {
+            let near = |o: &&(f64, f64)| (o.0 - e.0).hypot(o.1 - e.1) < 2e-5;
+            assert_eq!(ends.iter().filter(near).count(), 2, "{what}: {ends:?}");
+        }
+    }
+
+    #[test]
+    fn a_tab_in_a_narrow_relief_is_cut() {
+        // 400 mm with a relief from 96 to 104 mm, 0.2 mm deep, where no check of the sampler
+        // falls, and a tab in it from 98 to 102 mm whose front lies 0.03 mm inside
+        check_reliefs(40.0, 0.02, 0.003, &[(0.25, 0.01)], 1);
+        // narrower ones at other places, one and several to the edge, a few spans and many
+        for spans in [1, 3, 200] {
+            for k in 0..12 {
+                let c = 0.07 + 0.072 * f64::from(k);
+                let w = [0.01, 1e-3, 1e-4][k as usize % 3];
+                check_reliefs(40.0, 0.02, 0.003, &[(c, w)], spans);
+            }
+            let several = [
+                (0.11, 2e-3),
+                (0.26, 1e-4),
+                (0.27, 1e-4),
+                (0.55, 0.01),
+                (0.83, 1e-3),
+            ];
+            check_reliefs(40.0, 0.02, 0.003, &several, spans);
+        }
+    }
+
+    #[test]
+    fn a_curve_keeps_within_its_bound_of_its_samples() {
+        let frame = plan_view();
+        let reliefs = [(0.25, 0.01), (0.4, 1e-4), (0.77, 3e-3)];
+        let wave: Vec<Point3> = (0..40)
+            .map(|k| {
+                let t = f64::from(k);
+                Point3::new(t, (1.7 * t).sin(), 0.3 * t)
+            })
+            .collect();
+        let arc = cw_geom::Arc3D::create_by_center(
+            Point3::new(1.0, 2.0, 0.0),
+            Vector3::Z,
+            Vector3::X,
+            1000.0,
+            0.3,
+            4.0,
+        );
+        let arc = Curve3D::Arc(arc.expect("an arc"));
+        let arc_as_spline = Curve3D::Nurbs(arc.as_nurbs_curve().expect("a rational spline"));
+        let ellipse = cw_geom::Ellipse3D::create(
+            Point3::ORIGIN,
+            Vector3::new(0.1, 0.2, 1.0).normalized(),
+            Vector3::new(1.0, 0.0, -0.1).normalized(),
+            900.0,
+            20.0,
+        );
+        let curves = [
+            edge_with_reliefs(40.0, 0.02, &reliefs, 1),
+            edge_with_reliefs(40.0, 0.02, &reliefs, 57),
+            Curve3D::Polyline(cw_geom::Polyline3D::create(wave).expect("a polyline")),
+            arc,
+            Curve3D::Ellipse(ellipse.expect("an ellipse")),
+            arc_as_spline,
+        ];
+        for (which, curve) in curves.iter().enumerate() {
+            let r = curve.parameter_range();
+            let (piece, heights) = project_curve(&frame, curve, r.start, r.end).expect("a piece");
+            let p = piece.samples();
+            assert_eq!(p.len(), heights.len() + 1, "{which}");
+            assert!(heights.iter().all(|h| h.is_finite()), "{which}");
+            let mut at: Vec<f64> = (0..=20_000)
+                .map(|k| r.start + (r.end - r.start) * f64::from(k) / 20_000.0)
+                .collect();
+            for (c, w) in reliefs {
+                at.extend(
+                    (-50..=50).map(|k| r.start + (r.end - r.start) * (c + w * f64::from(k) / 50.0)),
+                );
+            }
+            at.sort_by(f64::total_cmp);
+            for t in at {
+                let q = frame.project(curve.evaluate(t, 0).expect("a point").point);
+                let within = p
+                    .windows(2)
+                    .zip(&heights)
+                    .any(|(w, h)| Piece::Polyline(w.to_vec()).comes_within(q, h + 1e-9));
+                assert!(within, "{which} at {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn two_edges_alike_but_for_a_relief_are_two() {
+        let frame = plan_view();
+        let of = |at: &[(f64, f64)], spans: usize| {
+            let curve = edge_with_reliefs(40.0, 0.02, at, spans);
+            candidate(&frame, &curve, (0.0, 1.0), None).expect("a piece")
+        };
+        let plain = of(&[], 1);
+        for (c, w) in [(0.2604, 1e-3), (0.61, 1e-4), (0.9, 1e-2)] {
+            let relieved = of(&[(c, w)], 1);
+            assert!(!same_course(&frame, &plain, &relieved));
+            assert!(!same_course(&frame, &relieved, &plain));
+            assert!(same_course(&frame, &relieved, &of(&[(c, w)], 1)));
+        }
+        // the same curve with knots of no effect
+        assert!(same_course(&frame, &plain, &of(&[], 9)));
     }
 
     #[test]
