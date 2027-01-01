@@ -489,6 +489,8 @@ impl Design {
             };
             let t = self.journal.remove(i);
             self.rebuild()?;
+            // The history of a timeline that comes back with this may be an older one.
+            self.record_missing_bodies()?;
             let label = t.label.clone();
             self.redo.push(t);
             self.events.deliver(&[DesignEvent::Undone { label }]);
