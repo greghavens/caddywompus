@@ -1862,6 +1862,26 @@ mod tests {
             }
             assert!(found > 0, "{kind}");
         }
+        // Products that state their documents are products all the same.
+        let documented: Vec<String> = text
+            .lines()
+            .map(|l| {
+                if l.contains("=PRODUCT_DEFINITION('") {
+                    l.replace(
+                        "=PRODUCT_DEFINITION(",
+                        "=PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS(",
+                    )
+                    .replace(");", ",());")
+                } else {
+                    l.to_owned()
+                }
+            })
+            .collect();
+        std::fs::write(&p, documented.join("\n")).unwrap();
+        let (same, missing) = read_brep_file_reported(&p, ImportMode::Open, &prefs).unwrap();
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(same.components.len(), whole.components.len());
+        assert_eq!(same.body_occurrences(true).len(), 3);
         // Geometry of every kind the assembly holds, cut off from its component.
         let mut scan = design();
         let mesh = |b: &BodyGeometry| match b {
