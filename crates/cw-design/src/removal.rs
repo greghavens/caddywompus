@@ -172,27 +172,30 @@ impl State {
         }
     }
 
-    /// The bodies a feature names by their places, as they are just before it.
-    pub(crate) fn bodies_by_place(&self, entry: u64) -> Vec<Option<Made>> {
-        let slots = (self.feature_geometry.get(&entry))
-            .map(FeatureGeometry::body_slots)
-            .unwrap_or_default();
-        let (Some(at), false) = (self.pos(entry), slots.is_empty()) else {
-            return Vec::new();
-        };
+    /// Whether a feature was given bodies.
+    pub(crate) fn names_bodies(&self, entry: u64) -> bool {
+        (self.feature_geometry.get(&entry)).is_some_and(|g| !g.body_slots().is_empty())
+    }
+
+    /// The bodies a feature names by their places, as they are just before it. `None` while
+    /// the timeline is rolled back to before that.
+    pub(crate) fn bodies_by_place(&self, entry: u64) -> Option<Vec<Option<Made>>> {
+        let at = self.pos(entry).filter(|at| *at <= self.marker)?;
+        let slots = self.feature_geometry.get(&entry)?.body_slots();
         let component = self.entries[at].component;
         let own: Vec<Made> = (self.history_bodies_before(at).iter())
             .filter(|b| b.component == component)
             .map(|b| (b.source, b.ordinal))
             .collect();
-        slots.iter().map(|slot| own.get(*slot).copied()).collect()
+        Some(slots.iter().map(|slot| own.get(*slot).copied()).collect())
     }
 
     /// The bodies a feature was given.
     fn given(&self, entry: u64) -> Vec<Option<Made>> {
         match self.given_bodies.get(&entry) {
             Some(bodies) => bodies.clone(),
-            None => self.bodies_by_place(entry),
+            None if self.names_bodies(entry) => self.bodies_by_place(entry).unwrap_or_default(),
+            None => Vec::new(),
         }
     }
 
@@ -349,7 +352,7 @@ impl Design {
             let before = self.bodies_before(entry)?;
             let picks: Vec<_> = (picks.iter())
                 .map(|(place, edge, item)| {
-                    let body = given[slots.iter().position(|s| s == place)?]?;
+                    let body = (*given.get(slots.iter().position(|s| s == place)?)?)?;
                     let shape = before.get(&body)?.clone();
                     let count = if *edge {
                         shape.edges().len()
@@ -838,6 +841,14 @@ mod tests {
         assert_eq!(volumes(&d), [4.0, 6.0]);
     }
 
+    /// The records of bodies in the history.
+    fn records(d: &Design) -> Vec<Op> {
+        (d.history().iter().flat_map(|t| &t.ops))
+            .filter(|op| matches!(op, Op::BodiesGiven { .. }))
+            .cloned()
+            .collect()
+    }
+
     /// The design without the record of bodies, as it was saved before it was kept.
     fn older(d: &Design) -> Design {
         let mut journal = d.history().to_vec();
@@ -988,5 +999,35 @@ mod tests {
         let (first, second) = (key(&old, 0), key(&old, 1));
         old.set_entry_suppressed(first, false).unwrap();
         assert_eq!(old.deletion_dependents(&[second]).unwrap(), []);
+    }
+
+    #[test]
+    fn an_older_feature_edited_with_the_timeline_rolled_back_has_its_bodies() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        d.set_entry_suppressed(keys[0], true).unwrap();
+        let moved = d
+            .translate_bodies(&[1], ["9 cm", "0 cm", "0 cm"], true)
+            .unwrap();
+        d.move_to_beginning().unwrap();
+        d.begin_feature_edit(moved).unwrap();
+        d.redefine_feature(&[], |d| {
+            d.translate_bodies(&[1], ["7 cm", "0 cm", "0 cm"], true)
+                .map(|_| ())
+                .map_err(|e| e.message().to_owned())
+        })
+        .unwrap();
+        d.move_to_end().unwrap();
+        let recorded = records(&d);
+        assert!(d.delete_object(moved).unwrap());
+        let mut old = older(&d);
+        assert!(old.undo().unwrap());
+        assert_eq!(records(&old), recorded);
+        let key = |d: &Design, i: usize| d.timeline_item(i).unwrap().unwrap();
+        let (first, second) = (key(&old, 0), key(&old, 1));
+        old.set_entry_name(second, "Other").unwrap();
+        old.set_entry_suppressed(first, false).unwrap();
+        assert_eq!(old.deletion_dependents(&[second]).unwrap(), []);
+        let right = |d: &Design, i: usize| d.solid_bodies()[i].bounding_box().max.x;
+        assert!(right(&old, 2) > 8.0 && right(&old, 1) < 4.0);
     }
 }
