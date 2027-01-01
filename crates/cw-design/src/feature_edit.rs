@@ -52,6 +52,34 @@ pub(crate) struct FeatureEdit {
 }
 
 impl FeatureGeometry {
+    /// Takes the plane of `old` as it is written there when it is this one: a dialog gives
+    /// a plane back with a unit normal.
+    fn keep_plane(&mut self, old: &Self) {
+        fn plane(g: &mut FeatureGeometry) -> Option<(&mut [f64; 3], &mut [f64; 3])> {
+            match g {
+                FeatureGeometry::SplitBody { origin, normal, .. }
+                | FeatureGeometry::Mirror { origin, normal, .. }
+                | FeatureGeometry::BodyPattern {
+                    layout: BodyPattern::Reflection { origin, normal, .. },
+                    ..
+                } => Some((origin, normal)),
+                _ => None,
+            }
+        }
+        let unit = |v: &[f64; 3]| {
+            let l = v.iter().map(|c| c * c).sum::<f64>().sqrt();
+            v.map(|c| c / l)
+        };
+        let close = |a: &[f64; 3], b: &[f64; 3]| a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9);
+        let mut old = old.clone();
+        if let (Some((o, n)), Some((p, m))) = (plane(self), plane(&mut old))
+            && close(o, p)
+            && close(&unit(n), &unit(m))
+        {
+            (*o, *n) = (*p, *m);
+        }
+    }
+
     /// Takes the points, planes and directions of `old`, the same feature before an edit
     /// that did not select others.
     pub(crate) fn keep_places(&mut self, old: &Self) {
@@ -493,11 +521,14 @@ impl Design {
             Op::AttachGeometry(g) => Some(g.clone()),
             _ => None,
         });
-        if same_places
-            && let Some(new) = &mut geometry
+        if let Some(new) = &mut geometry
             && let Some(old) = self.state.feature_geometry.get(&entry)
         {
-            new.keep_places(old);
+            if same_places {
+                new.keep_places(old);
+            } else {
+                new.keep_plane(old);
+            }
         }
         let mut out = Vec::with_capacity(ops.len() + 1);
         for op in ops {
