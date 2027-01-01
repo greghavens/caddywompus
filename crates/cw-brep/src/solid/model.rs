@@ -96,6 +96,23 @@ impl Face {
                 CurveMeets::At(vec![h / (h - k)])
             };
         }
+        // Along a cylinder's axis the line keeps its distance from it.
+        let axis = match &self.sheet.surface {
+            Surface::Cylinder(c) => Some(c.axis()),
+            Surface::EllipticalCylinder(c) => Some(c.axis()),
+            _ => None,
+        };
+        if let (Some(axis), Curve3D::Line(l)) = (axis, line)
+            && let Some(off) = self.sheet.surface.offset_of(l.start_point())
+        {
+            // No more than this far does it drift sideways.
+            let drift = (l.end_point() - l.start_point())
+                .cross(axis.normalized())
+                .length();
+            if off.distance.abs() > tolerance + 1e3 * drift {
+                return CurveMeets::At(Vec::new());
+            }
+        }
         curve_meets_surface(
             line,
             Interval::new(0.0, 1.0),
