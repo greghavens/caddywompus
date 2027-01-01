@@ -14,12 +14,12 @@ use cw_geom::Arc3D;
 use cw_math::{CurveEvaluator, Matrix4, Point3, Vector3};
 
 use crate::constraints::GeometricConstraint;
-use crate::dimensions::point_line_distance;
 use crate::edit_plan::EditPlan;
 use crate::entity::{CurveGeometry, CurveKind, EntityId, FitCondition, SketchEntity, SketchLine};
 use crate::error::SketchError;
 use crate::sketch::{Sketch, reflect_curve, scale_about_point, transform_curve};
 use crate::solve::{centre_of, features, radius_of};
+use crate::touch::{Carrier, touch};
 
 /// The tolerance a solved tangency or symmetry must meet (cm; the sine of an angle).
 const CONTACT_TOL: f64 = 1e-7;
@@ -184,10 +184,24 @@ impl Round {
         self.axes[0].cross(self.axes[1]).normalized()
     }
 
-    /// Whether the line through `at` along the unit `d` lies in its plane.
-    fn holds_line(&self, at: Point3, d: Vector3) -> bool {
+    /// The point and the direction at an angle from its first axis.
+    pub(crate) fn at(&self, t: f64) -> (Point3, Vector3) {
+        let [a, b] = self.axes;
+        let (sin, cos) = t.sin_cos();
+        (self.centre + a * cos + b * sin, b * cos - a * sin)
+    }
+
+    /// Whether another one is the same curve.
+    pub(crate) fn is_same(&self, other: &Self) -> bool {
         let n = self.normal();
-        (at - self.centre).dot(n).abs() <= CONTACT_TOL && d.dot(n).abs() <= CONTACT_TOL
+        self.centre.distance_to(other.centre) <= JOINT_TOL
+            && sine(n, other.normal()) <= JOINT_TOL
+            && (0..8).all(|i| {
+                let u = self.axes[0].normalized();
+                let (sin, cos) = (f64::from(i) * std::f64::consts::FRAC_PI_8).sin_cos();
+                let way = u * cos + n.cross(u) * sin;
+                (self.extent(way) - other.extent(way)).abs() <= JOINT_TOL
+            })
     }
 
     /// The distance from the centre to the tangent line with the unit normal `n`.
@@ -233,42 +247,13 @@ pub(crate) fn touching_shift(a: &Round, b: &Round) -> Vector3 {
     best.unwrap_or(Vector3::ZERO)
 }
 
-/// Whether two curves touch along one direction; `None` for a pair that shares no end and
-/// is not made of lines, circles and ellipses.
+/// Whether two curves touch along one direction: in the end they share when they share one,
+/// else anywhere. `None` for a curve without a shape.
 fn tangent(a: &CurveGeometry, b: &CurveGeometry) -> Option<bool> {
     if let Some((p, q, _)) = joint(a, b) {
         return Some(sine(p.into, q.into) <= CONTACT_TOL);
     }
-    let gap = match (a, b) {
-        (CurveGeometry::Line(l), g) | (g, CurveGeometry::Line(l)) => {
-            let round = Round::of(g)?;
-            let d = l.direction().normalized();
-            if !round.holds_line(l.start(), d) {
-                return Some(false);
-            }
-            let normal = round.normal().cross(d);
-            (point_line_distance(round.centre, l) - round.extent(normal)).abs()
-        }
-        (g, h) if radius_of(g).is_none() || radius_of(h).is_none() => {
-            touching_shift(&Round::of(g)?, &Round::of(h)?).length()
-        }
-        (g, h) => {
-            let (ra, rb) = (radius_of(g)?, radius_of(h)?);
-            let (one, two) = (Round::of(g)?, Round::of(h)?);
-            if sine(one.normal(), two.normal()) > CONTACT_TOL
-                || (two.centre - one.centre).dot(one.normal()).abs() > CONTACT_TOL
-            {
-                return Some(false);
-            }
-            let d = one.centre.distance_to(two.centre);
-            // One circle on the other touches nowhere in particular.
-            if d <= JOINT_TOL {
-                return Some(false);
-            }
-            (d - (ra + rb)).abs().min((d - (ra - rb).abs()).abs())
-        }
-    };
-    Some(gap <= CONTACT_TOL)
+    Some(touch(&Carrier::of(a)?, &Carrier::of(b)?))
 }
 
 /// The first two interior knot distances of a clamped spline from one end.
@@ -1139,7 +1124,7 @@ mod tests {
         let CurveGeometry::Line(moved) = curve(&s, l) else {
             panic!()
         };
-        let away = point_line_distance(p(0., 0.), &moved);
+        let away = crate::dimensions::point_line_distance(p(0., 0.), &moved);
         assert!((away - 10_f64.sqrt()).abs() < 1e-9);
         // The ellipse moves when it is picked second.
         let mut s = sketch();
