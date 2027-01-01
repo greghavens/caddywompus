@@ -91,6 +91,18 @@ pub struct Design {
     pub(crate) feature_edit: Option<crate::feature_edit::FeatureEdit>,
 }
 
+/// Whether an operation can move bodies to other places in the list a later feature sees.
+const fn moves_bodies(op: &Op) -> bool {
+    matches!(
+        op,
+        Op::SetSuppressed(..)
+            | Op::DeleteEntries(..)
+            | Op::Reorder { .. }
+            | Op::SetMarker(..)
+            | Op::RedefineFeature { .. }
+    )
+}
+
 impl Design {
     /// Applies the product preferences that govern new design objects.
     pub fn set_product_preferences(
@@ -277,6 +289,10 @@ impl Design {
             }
             ops.extend(follow);
         }
+        ops.extend(self.record_given()?);
+        if ops.iter().any(moves_bodies) {
+            self.state.settle_places();
+        }
         self.journal.push(Transaction {
             label: label.to_owned(),
             undoable,
@@ -290,6 +306,23 @@ impl Design {
         });
         self.events.deliver(&events);
         Ok(())
+    }
+
+    /// Records the bodies of the features just made or given others.
+    fn record_given(&mut self) -> DesignResult<Vec<Op>> {
+        let mut ops = Vec::new();
+        for entry in std::mem::take(&mut self.state.ungiven) {
+            let bodies = self.state.bodies_by_place(entry);
+            if !bodies.is_empty() {
+                ops.push(Op::BodiesGiven { entry, bodies });
+            }
+        }
+        let built = self.state.revision;
+        for op in &ops {
+            self.state.apply(op)?;
+        }
+        self.state.keep_solids(built);
+        Ok(ops)
     }
 
     /// Withdraws the transaction just committed (a creation whose result failed) and
@@ -328,6 +361,8 @@ impl Design {
             sink.clear();
         }
         state.sketches.replaying = false;
+        state.ungiven.clear();
+        state.settle_places();
         self.state = state;
         self.set_root_id(root_id);
         Ok(())
@@ -1484,7 +1519,9 @@ impl Design {
                 ));
             };
             let before = self.state.reorder_target(target);
-            self.commit("reorder", true, vec![Op::Reorder { entry: i, before }])?;
+            let mut ops = self.missing_given()?;
+            ops.push(Op::Reorder { entry: i, before });
+            self.commit("reorder", true, ops)?;
             Ok(true)
         })
     }
@@ -2005,7 +2042,9 @@ impl Design {
                 return Ok(true);
             }
             let label = if suppressed { "suppress" } else { "unsuppress" };
-            self.commit(label, true, vec![Op::SetSuppressed(targets, suppressed)])?;
+            let mut ops = self.missing_given()?;
+            ops.push(Op::SetSuppressed(targets, suppressed));
+            self.commit(label, true, ops)?;
             Ok(true)
         })
     }
