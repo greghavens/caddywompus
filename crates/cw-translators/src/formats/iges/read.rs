@@ -156,47 +156,212 @@ fn own_len(e: &Entity) -> Option<usize> {
     })
 }
 
-/// The first parameter of an entity that is there and is not a number where the entity
-/// holds nothing but numbers and pointers.
-fn unreadable_value(e: &Entity) -> Option<usize> {
-    let text = |k: usize| match e.kind {
-        // The text of each string of a note, and a definition's name.
-        212 => k > 0 && k.is_multiple_of(12),
-        308 => k == 1,
-        _ => false,
+/// What a parameter is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Use {
+    /// A measure.
+    Real,
+    /// A count, index or flag.
+    Int,
+    /// An entity; none when it is zero or left out.
+    Entity,
+    /// An entity that a list or a construction cannot do without.
+    Member,
+    /// Text.
+    Text,
+}
+
+/// What each parameter of an entity is for, up to the last one its reader cannot do
+/// without; `None` for a type whose parameters are not known here.
+///
+/// # Errors
+/// A count that is not a whole number the entity has parameters for.
+pub(super) fn uses(e: &Entity) -> Result<Option<Vec<Use>>> {
+    use Use::{Entity as E, Int as I, Member as M, Real as R, Text as T};
+    let count = |k: usize| members_of(e, k);
+    // `head`, then `each` as often as the parameter `at` says.
+    let list = |head: &[Use], at: usize, each: &[Use]| -> Result<Vec<Use>> {
+        Ok([head, &each.repeat(count(at)?)].concat())
     };
-    if !matches!(e.kind, 100..=200 | 202..=222 | 308 | 402 | 408 | 502..=514) {
-        return None;
-    }
-    let own = own_len(e).unwrap_or(e.params.len());
-    e.params.iter().take(own).enumerate().position(|(k, p)| {
-        !text(k)
-            && match p {
-                Param::Str(_) => true,
-                Param::Real(r) => !r.is_finite(),
-                _ => false,
+    let reals = |n: usize| vec![R; n];
+    Ok(Some(match e.kind {
+        100 => reals(7),
+        102 => list(&[I], 0, &[M])?,
+        104 => reals(11),
+        106 => {
+            let each = match e.int(0) {
+                Some(1) => 2,
+                Some(2) => 3,
+                Some(3) => 6,
+                _ => return Err(bad("copious data states no kind of point")),
+            };
+            let head: &[Use] = if each == 2 { &[I, I, R] } else { &[I, I] };
+            list(head, 1, &vec![R; each])?
+        }
+        108 => vec![R, R, R, R, E],
+        110 => reals(6),
+        112 => {
+            let n = count(3)?;
+            [vec![I; 4], reals(n + 1 + 12 * n)].concat()
+        }
+        114 => {
+            let (m, n) = (count(2)?, count(3)?);
+            // The values after the last row of patches are not used.
+            let patches = (48 * m)
+                .checked_mul(n + 1)
+                .map_or(0, |p| p.saturating_sub(48));
+            sized(e, patches)?;
+            [vec![I; 4], reals(m + n + 2 + patches)].concat()
+        }
+        116 | 123 => reals(3),
+        118 => vec![M, M],
+        120 => vec![M, M, R, R],
+        122 => vec![M, R, R, R],
+        124 => reals(12),
+        125 => reals(2),
+        126 => {
+            let (k, m) = (count(0)?, count(1)?);
+            [vec![I; 6], reals(k + m + 2 + 4 * (k + 1))].concat()
+        }
+        128 => {
+            let (k1, k2, m1, m2) = (count(0)?, count(1)?, count(2)?, count(3)?);
+            let net = (k1 + 1).checked_mul(k2 + 1).and_then(|n| n.checked_mul(4));
+            let net = sized(e, net.unwrap_or(usize::MAX))?;
+            [vec![I; 9], reals(k1 + m1 + 2 + k2 + m2 + 2 + net)].concat()
+        }
+        130 => [vec![M, I, E, I, I], reals(7)].concat(),
+        140 => vec![R, R, R, R, M],
+        141 => {
+            let mut out = vec![I, I, M, I];
+            for _ in 0..count(3)? {
+                let at = out.len();
+                sized(e, at)?;
+                out.extend([E, I, I]);
+                out.extend(vec![M; count(at + 2)?]);
             }
+            out
+        }
+        142 => vec![I, M, E, E, I],
+        143 => list(&[I, M, I], 2, &[M])?,
+        144 => {
+            let outer = if e.int(1) == Some(0) { E } else { M };
+            list(&[M, I, I, outer], 2, &[M])?
+        }
+        186 => list(&[M, I, I], 2, &[M, I])?,
+        190 if e.form == 1 => vec![M, M, M],
+        190 => vec![M, M],
+        192 if e.form == 1 => vec![M, M, R, M],
+        192 => vec![M, M, R],
+        194 if e.form == 1 => vec![M, M, R, R, M],
+        194 => vec![M, M, R, R],
+        196 if e.form == 1 => vec![M, R, M, M],
+        196 => vec![M, R],
+        198 if e.form == 1 => vec![M, M, R, R, M],
+        198 => vec![M, M, R, R],
+        202 => vec![E, E, E, R, R, R, E, E],
+        206 => vec![E, E, E, R, R],
+        210 => list(&[E, I], 1, &[E])?,
+        212 => list(&[I], 0, &[I, R, R, I, R, R, I, I, R, R, R, T])?,
+        214 => list(&[I, R, R, R, R, R], 0, &[R, R])?,
+        216 => vec![E; 5],
+        222 if e.form == 1 => vec![E, E, R, R, E],
+        222 => vec![E, E, R, R],
+        308 => list(&[I, T, I], 2, &[M])?,
+        402 if matches!(e.form, 1 | 7 | 14 | 15) => list(&[I], 0, &[M])?,
+        408 => vec![M, R, R, R],
+        502 => list(&[I], 0, &[R, R, R])?,
+        504 => list(&[I], 0, &[M, M, I, M, I])?,
+        508 => {
+            let mut out = vec![I];
+            for _ in 0..count(0)? {
+                let at = out.len();
+                sized(e, at)?;
+                out.extend([I, M, I, I, I]);
+                out.extend([I, M].repeat(count(at + 4)?));
+            }
+            out
+        }
+        510 => list(&[M, I, I], 1, &[M])?,
+        514 => list(&[I], 0, &[M, I])?,
+        _ => return Ok(None),
+    }))
+}
+
+/// `n`, when the entity has that many parameters.
+fn sized(e: &Entity, n: usize) -> Result<usize> {
+    if n <= e.params.len() {
+        Ok(n)
+    } else {
+        Err(bad("the entity ends before the data its counts state"))
+    }
+}
+
+/// Why an entity of `count` cannot be read as it stands: a value that is missing, is not a
+/// number, is not a whole one where a count, index or flag belongs, or names no entity
+/// where one belongs. A value left out between two delimiters is zero, as the format says.
+pub(super) fn flaw(e: &Entity, count: usize) -> Option<String> {
+    let uses = match uses(e) {
+        Ok(uses) => uses?,
+        Err(err) => return Some(err.detail),
+    };
+    if e.params.len() < uses.len() {
+        return Some(format!(
+            "it has {} values and needs {}",
+            e.params.len(),
+            uses.len()
+        ));
+    }
+    // Values after the ones needed are read when they are there.
+    let more = own_len(e).unwrap_or(0).saturating_sub(uses.len());
+    let rest = std::iter::repeat_n(Use::Real, more);
+    let mut values = uses.iter().copied().chain(rest).zip(&e.params).enumerate();
+    values.find_map(|(k, (of, p))| {
+        let at = k + 1;
+        let whole = p.int().is_some() || *p == Param::Null;
+        let none = *p == Param::Null || p.int() == Some(0);
+        match (of, p) {
+            (Use::Text, _) => None,
+            (_, Param::Str(_)) => Some(format!("its value {at} is not a number")),
+            (_, Param::Real(r)) if !r.is_finite() => {
+                Some(format!("its value {at} is not a number"))
+            }
+            (Use::Int, Param::Ptr(_)) => Some(format!("its value {at} is not a whole number")),
+            (Use::Int, _) if !whole => Some(format!("its value {at} is not a whole number")),
+            (Use::Member, _) if none && !matches!(p, Param::Ptr(_)) => {
+                Some(format!("its value {at} names no entity"))
+            }
+            (Use::Entity | Use::Member, _) if !none || matches!(p, Param::Ptr(_)) => {
+                resolve(Some(p), count)
+                    .is_none()
+                    .then(|| format!("its value {at} names an entity the file does not hold"))
+            }
+            _ => None,
+        }
     })
 }
 
-/// Takes out of use every entity with a value that is not a number where one belongs, or
-/// with a matrix that has one: what refers to such an entity then fails as it would for
+/// Takes out of use every entity that cannot be read as it stands, or whose matrix cannot: what refers to such an entity then fails as it would for
 /// an entity that is not there.
 fn refuse_unreadable(f: &mut IgesFile, events: &mut EventManager) {
     let count = f.entities.len();
     let mut broken: Vec<bool> = Vec::with_capacity(count);
     for (i, e) in f.entities.iter().enumerate() {
-        let value = unreadable_value(e);
-        broken.push(value.is_some() || e.kind == UNREADABLE);
+        // A matrix that is none places nothing.
+        let matrix = e
+            .transform
+            .filter(|&t| {
+                f.entities
+                    .get(t)
+                    .is_none_or(|m| m.kind != 124 && m.kind != UNREADABLE)
+            })
+            .map(|_| "its matrix is not in the file".to_owned());
+        let reason = flaw(e, count).or(matrix);
+        broken.push(reason.is_some() || e.kind == UNREADABLE);
         let at = 2 * i + 1;
-        if let Some(k) = value {
+        if let Some(reason) = reason {
             lost(
                 events,
-                format!(
-                    "entity {at} (type {}) is not read: its value {} is not a number",
-                    e.kind,
-                    k + 1
-                ),
+                format!("entity {at} (type {}) is not read: {reason}", e.kind),
             );
         } else if e.kind == UNREADABLE {
             lost(
@@ -234,16 +399,69 @@ fn refuse_unreadable(f: &mut IgesFile, events: &mut EventManager) {
     }
 }
 
-/// Parameter `k` as a count of members, never more than the entity has parameters.
-fn members_of(e: &Entity, k: usize) -> usize {
-    let n = usize::try_from(e.int(k).unwrap_or(0)).unwrap_or(0);
-    n.min(e.params.len())
+/// Parameter `k` as a count of members the entity has parameters for; one left out is zero.
+///
+/// # Errors
+/// A value that is missing, or is no such count.
+fn members_of(e: &Entity, k: usize) -> Result<usize> {
+    let n = match e.p(k) {
+        Some(Param::Null) => Some(0),
+        Some(p) => p.int().and_then(|n| usize::try_from(n).ok()),
+        None => None,
+    };
+    n.filter(|n| *n <= e.params.len())
+        .ok_or_else(|| bad(format!("its value {} is no count of what it holds", k + 1)))
 }
 
 /// Parameter `k` as an index into another entity's list, small enough to scale safely.
-fn list_index(e: &Entity, k: usize) -> usize {
-    let n = u32::try_from(e.int(k).unwrap_or(0)).unwrap_or(0);
-    n as usize
+///
+/// # Errors
+/// A value that is no index.
+fn list_index(e: &Entity, k: usize) -> Result<usize> {
+    e.int(k)
+        .and_then(|n| u32::try_from(n).ok())
+        .map(|n| n as usize)
+        .ok_or_else(|| bad(format!("its value {} is no place in a list", k + 1)))
+}
+
+/// Parameter `k` as a flag or code; `default` when it is left out.
+///
+/// # Errors
+/// A value that is no whole number.
+fn code(e: &Entity, k: usize, default: i64) -> Result<i64> {
+    match e.p(k) {
+        None | Some(Param::Null) => Ok(default),
+        Some(p) => p
+            .int()
+            .ok_or_else(|| bad(format!("its value {} is not a whole number", k + 1))),
+    }
+}
+
+/// Parameter `k` as a measure; zero when it is left out.
+///
+/// # Errors
+/// A value that is no number.
+fn measure(e: &Entity, k: usize) -> Result<f64> {
+    match e.p(k) {
+        None | Some(Param::Null) => Ok(0.0),
+        Some(p) => p
+            .real()
+            .filter(|r| r.is_finite())
+            .ok_or_else(|| bad(format!("its value {} is not a number", k + 1))),
+    }
+}
+
+/// The entities listed after the count at `k`.
+///
+/// # Errors
+/// A count or a member that is not there.
+fn member_list(g: &Geo<'_>, e: &Entity, k: usize) -> Result<Vec<usize>> {
+    (0..members_of(e, k)?)
+        .map(|m| {
+            g.ptr(e, k + 1 + m)
+                .ok_or_else(|| bad(format!("its member {} is not in the file", m + 1)))
+        })
+        .collect()
 }
 
 /// Reports geometry the file holds and the result will lack.
@@ -259,8 +477,14 @@ fn properties(e: &Entity, count: usize) -> Vec<usize> {
     if e.params.len() <= n {
         return Vec::new();
     }
-    let at = n + 1 + members_of(e, n);
-    let np = members_of(e, at);
+    // Counts that cannot be read lead to no names.
+    let Ok(na) = members_of(e, n) else {
+        return Vec::new();
+    };
+    let at = n + 1 + na;
+    let Ok(np) = members_of(e, at) else {
+        return Vec::new();
+    };
     (0..np.min(e.params.len().saturating_sub(at + 1)))
         .filter_map(|k| resolve(e.p(at + 1 + k), count))
         .collect()
@@ -631,9 +855,10 @@ impl Reader<'_> {
                 if e.kind != 314 {
                     return None;
                 }
-                let pct = |j: usize| -> u8 {
-                    let v = e.real(j).unwrap_or(0.0).clamp(0.0, 100.0);
-                    (v / 100.0 * 255.0).round() as u8
+                // A colour with a part that is no number is none.
+                let pct = |j: usize| -> Option<u8> {
+                    let v = measure(e, j).ok()?.clamp(0.0, 100.0);
+                    Some((v / 100.0 * 255.0).round() as u8)
                 };
                 let name = match e.p(3) {
                     Some(Param::Str(s)) if !s.is_empty() => s.clone(),
@@ -642,9 +867,9 @@ impl Reader<'_> {
                 (
                     name,
                     Rgba {
-                        r: pct(0),
-                        g: pct(1),
-                        b: pct(2),
+                        r: pct(0)?,
+                        g: pct(1)?,
+                        b: pct(2)?,
                         a: 255,
                     },
                 )
@@ -750,24 +975,25 @@ impl Reader<'_> {
                         .ptr(e, 1)
                         .ok_or_else(|| bad("bounded surface without surface"))?,
                 )?;
-                let n = members_of(e, 2);
+                let n = members_of(e, 2)?;
                 let mut loops = Vec::new();
                 for k in 0..n {
-                    let Some(bi) = self.g.ptr(e, 3 + k) else {
-                        continue;
-                    };
+                    let bi = self
+                        .g
+                        .ptr(e, 3 + k)
+                        .ok_or_else(|| bad("bounded surface without one of its boundaries"))?;
                     let be = &self.g.f.entities[bi];
                     if be.kind != 141 {
-                        continue;
+                        return Err(bad("bounded-surface boundary is not a boundary"));
                     }
-                    let pref = be.int(1).unwrap_or(0);
-                    let nc = members_of(be, 3);
+                    let pref = code(be, 1, 0)?;
+                    let nc = members_of(be, 3)?;
                     let mut at = 4;
                     let mut pieces = Vec::new();
                     for _ in 0..nc {
                         let model = self.g.ptr(be, at);
-                        let back = be.int(at + 1) == Some(2);
-                        let kc = members_of(be, at + 2);
+                        let back = code(be, at + 1, 1)? == 2;
+                        let kc = members_of(be, at + 2)?;
                         let pspace = (kc > 0).then(|| self.g.ptr(be, at + 3)).flatten();
                         at += 3 + kc;
                         let mut parts = self.boundary_pieces(model, pspace, pref == 1, &surf)?;
@@ -791,9 +1017,13 @@ impl Reader<'_> {
                         .ptr(e, 0)
                         .ok_or_else(|| bad("trimmed surface without surface"))?,
                 )?;
-                let n1 = e.int(1).unwrap_or(0);
-                let n2 = members_of(e, 2);
-                let curve_on = |k: usize| -> Option<usize> { self.g.ptr(e, k) };
+                let n1 = code(e, 1, 0)?;
+                let n2 = members_of(e, 2)?;
+                let curve_on = |k: usize| -> Result<usize> {
+                    self.g
+                        .ptr(e, k)
+                        .ok_or_else(|| bad("trimmed surface without one of its boundaries"))
+                };
                 let mut loops = Vec::new();
                 let read_142 = |b: &mut Builder,
                                 ci: usize,
@@ -803,7 +1033,7 @@ impl Reader<'_> {
                     if ce.kind != 142 {
                         return Err(bad("trimmed-surface boundary is not a curve on a surface"));
                     }
-                    let pref = ce.int(4).unwrap_or(0);
+                    let pref = code(ce, 4, 0)?;
                     let pieces = self.boundary_pieces(
                         self.g.ptr(ce, 3),
                         self.g.ptr(ce, 2),
@@ -825,13 +1055,11 @@ impl Reader<'_> {
                             ));
                         }
                     }
-                } else if let Some(o) = curve_on(3) {
-                    loops.push(read_142(b, o, events)?);
+                } else {
+                    loops.push(read_142(b, curve_on(3)?, events)?);
                 }
                 for k in 0..n2 {
-                    if let Some(ci) = curve_on(4 + k) {
-                        loops.push(read_142(b, ci, events)?);
-                    }
+                    loops.push(read_142(b, curve_on(4 + k)?, events)?);
                 }
                 Ok(face(&surf, loops))
             }
@@ -867,10 +1095,13 @@ impl Reader<'_> {
         }
         let s = self.g.s;
         let o = 1 + 3 * (k - 1);
+        if k > members_of(e, 0)? {
+            return Err(bad("vertex index out of range"));
+        }
         let p = Point3::new(
-            e.real(o).ok_or_else(|| bad("vertex index out of range"))? * s,
-            e.real(o + 1).unwrap_or(0.0) * s,
-            e.real(o + 2).unwrap_or(0.0) * s,
+            measure(e, o)? * s,
+            measure(e, o + 1)? * s,
+            measure(e, o + 2)? * s,
         );
         let p = self.g.placement(list, s) * p;
         b.x.vertices.push(p);
@@ -889,17 +1120,20 @@ impl Reader<'_> {
             return Err(bad("edge reference is not an edge-list entry"));
         }
         let o = 1 + 5 * (k - 1);
+        if k > members_of(e, 0)? {
+            return Err(bad("edge index out of range"));
+        }
         let curve = self.g.ptr(e, o).ok_or_else(|| bad("edge without curve"))?;
         let sl = self
             .g
             .ptr(e, o + 1)
             .ok_or_else(|| bad("edge without start vertex"))?;
-        let si = list_index(e, o + 2);
+        let si = list_index(e, o + 2)?;
         let tl = self
             .g
             .ptr(e, o + 3)
             .ok_or_else(|| bad("edge without end vertex"))?;
-        let ti = list_index(e, o + 4);
+        let ti = list_index(e, o + 4)?;
         let (a, z) = (
             self.listed_vertex(b, sl, si)?,
             self.listed_vertex(b, tl, ti)?,
@@ -930,30 +1164,31 @@ impl Reader<'_> {
                 .ptr(e, 0)
                 .ok_or_else(|| bad("face without surface"))?,
         )?;
-        let n = members_of(e, 1);
-        let outer_given = e.int(2) == Some(1);
+        let n = members_of(e, 1)?;
+        let outer_given = code(e, 2, 0)? == 1;
         let mut loops = Vec::new();
         for k in 0..n {
-            let Some(li) = self.g.ptr(e, 3 + k) else {
-                continue;
-            };
+            let li = self
+                .g
+                .ptr(e, 3 + k)
+                .ok_or_else(|| bad("face without one of its loops"))?;
             let le = &self.g.f.entities[li];
             if le.kind != 508 {
-                continue;
+                return Err(bad("face boundary is not a loop"));
             }
-            let count = members_of(le, 0);
+            let count = members_of(le, 0)?;
             let mut at = 1;
             let mut lp = Vec::new();
             for _ in 0..count {
-                let ty = le.int(at).unwrap_or(0);
-                let list = self.g.ptr(le, at + 1);
-                let idx = list_index(le, at + 2);
-                let of = le.int(at + 3).unwrap_or(1) != 0;
-                let kc = members_of(le, at + 4);
+                let ty = code(le, at, 0)?;
+                let list = self
+                    .g
+                    .ptr(le, at + 1)
+                    .ok_or_else(|| bad("loop without one of its edges"))?;
+                let idx = list_index(le, at + 2)?;
+                let of = code(le, at + 3, 1)? != 0;
+                let kc = members_of(le, at + 4)?;
                 at += 5 + 2 * kc;
-                let Some(list) = list else {
-                    continue;
-                };
                 if ty == 1 {
                     let v = self.listed_vertex(b, list, idx)?;
                     lp.push(XCoedge {
@@ -1002,13 +1237,14 @@ impl Reader<'_> {
         if e.kind != 514 {
             return Err(bad("solid member is not a shell"));
         }
-        let n = members_of(e, 0);
+        let n = members_of(e, 0)?;
         let mut faces = Vec::new();
         for k in 0..n {
-            let Some(fi) = self.g.ptr(e, 1 + 2 * k) else {
-                continue;
-            };
-            let of = e.int(2 + 2 * k).unwrap_or(1) != 0;
+            let fi = self
+                .g
+                .ptr(e, 1 + 2 * k)
+                .ok_or_else(|| bad("shell without one of its faces"))?;
+            let of = code(e, 2 + 2 * k, 1)? != 0;
             match self.b_face(b, fi, of == shell_agrees) {
                 Ok(f) => {
                     faces.push(f);
@@ -1179,14 +1415,15 @@ pub fn read(
         let lv: Vec<i64> = match e.level {
             Some(l) if l > 0 => vec![l],
             Some(l) if l < 0 => {
-                let d = usize::try_from(l.unsigned_abs()).unwrap_or(0);
-                match d
-                    .checked_sub(1)
+                match usize::try_from(l.unsigned_abs())
+                    .ok()
+                    .and_then(|d| d.checked_sub(1))
                     .map(|x| x / 2)
                     .and_then(|k| f.entities.get(k))
                 {
                     Some(le) if le.kind == 406 && le.form == 1 => {
-                        let c = members_of(le, 0);
+                        // A layer list that cannot be read names no layers.
+                        let c = members_of(le, 0).unwrap_or_default();
                         (0..c).filter_map(|k| le.int(1 + k)).collect()
                     }
                     _ => Vec::new(),
@@ -1329,9 +1566,9 @@ fn read_entity(
             let mut own = Matrix4::IDENTITY;
             for (row, line) in own.m.iter_mut().enumerate().take(3) {
                 for (col, cell) in line.iter_mut().enumerate().take(3) {
-                    *cell = e.real(4 * row + col).unwrap_or(0.0);
+                    *cell = measure(e, 4 * row + col)?;
                 }
-                line[3] = e.real(4 * row + 3).unwrap_or(0.0) * r.g.s;
+                line[3] = measure(e, 4 * row + 3)? * r.g.s;
             }
             let t = m * own;
             let col = |c: usize| Vector3::new(t.m[0][c], t.m[1][c], t.m[2][c]);
@@ -1350,14 +1587,15 @@ fn read_entity(
             let mut b = Builder::new(r.vtol);
             let mut colours = Vec::new();
             let sh = r.g.ptr(e, 0).ok_or_else(|| bad("solid without shell"))?;
-            let sof = e.int(1).unwrap_or(1) != 0;
+            let sof = code(e, 1, 1)? != 0;
             let mut shells = vec![r.b_shell(&mut b, sh, sof, events, &mut colours)?];
-            let nv = members_of(e, 2);
+            let nv = members_of(e, 2)?;
             for k in 0..nv {
-                if let Some(v) = r.g.ptr(e, 3 + 2 * k) {
-                    let vof = e.int(4 + 2 * k).unwrap_or(1) != 0;
-                    shells.push(r.b_shell(&mut b, v, vof, events, &mut colours)?);
-                }
+                let v =
+                    r.g.ptr(e, 3 + 2 * k)
+                        .ok_or_else(|| bad("solid without one of its voids"))?;
+                let vof = code(e, 4 + 2 * k, 1)? != 0;
+                shells.push(r.b_shell(&mut b, v, vof, events, &mut colours)?);
             }
             b.x.lumps.push(shells);
             let x = std::mem::take(&mut b.x);
@@ -1402,11 +1640,15 @@ fn read_entity(
                     .ok_or_else(|| bad("instance without definition"))?;
             let target = subfigure(r, u, def, events, 0)?;
             let (x, y, z) = (
-                e.real(1).unwrap_or(0.0) * r.g.s,
-                e.real(2).unwrap_or(0.0) * r.g.s,
-                e.real(3).unwrap_or(0.0) * r.g.s,
+                measure(e, 1)? * r.g.s,
+                measure(e, 2)? * r.g.s,
+                measure(e, 3)? * r.g.s,
             );
-            let sc = e.real(4).filter(|v| *v != 0.0).unwrap_or(1.0);
+            // A scale left out is 1.
+            let sc = match measure(e, 4)? {
+                0.0 => 1.0,
+                sc => sc,
+            };
             if (sc - 1.0).abs() > 1e-12 {
                 events.warning("an instance scale other than 1 is kept in its placement");
             }
@@ -1573,7 +1815,7 @@ fn note(r: &mut Reader<'_>, u: &mut Universe, i: usize) -> Result<AtfNode> {
     if e.kind != 212 {
         return Err(bad("not a general note"));
     }
-    let count = usize::try_from(e.int(0).unwrap_or(0)).unwrap_or(0);
+    let count = members_of(e, 0)?;
     if count == 0 || count > e.params.len().saturating_sub(1) / 12 {
         return Err(bad("invalid general note string count"));
     }
@@ -1589,11 +1831,7 @@ fn note(r: &mut Reader<'_>, u: &mut Universe, i: usize) -> Result<AtfNode> {
         }
     }
     let s = r.g.s;
-    let p = Point3::new(
-        e.real(9).unwrap_or(0.0) * s,
-        e.real(10).unwrap_or(0.0) * s,
-        e.real(11).unwrap_or(0.0) * s,
-    );
+    let p = Point3::new(measure(e, 9)? * s, measure(e, 10)? * s, measure(e, 11)? * s);
     let position = r.g.placement(i, s) * p;
     let mut n = r.node(
         u,
@@ -1620,11 +1858,7 @@ fn read_group(
 ) -> Result<Vec<NodeId>> {
     let f = r.g.f;
     let e = &f.entities[i];
-    let count = usize::try_from(e.int(0).unwrap_or(0)).unwrap_or(0);
-    if count > e.params.len().saturating_sub(1) {
-        return Err(bad("invalid group member count"));
-    }
-    let members: Vec<usize> = (0..count).filter_map(|k| r.g.ptr(e, 1 + k)).collect();
+    let members = member_list(&r.g, e, 0)?;
     let wire = members.iter().all(|&m| {
         matches!(
             f.entities[m].kind,
@@ -1656,10 +1890,7 @@ fn read_group(
         // Nested groups are flattened unless asked to keep them.
         let sub = if f.entities[m].kind == 402 && !r.options.keep_nested_group {
             let inner = &f.entities[m];
-            let c = usize::try_from(inner.int(0).unwrap_or(0)).unwrap_or(0);
-            (0..c.min(inner.params.len()))
-                .filter_map(|k| r.g.ptr(inner, 1 + k))
-                .collect()
+            member_list(&r.g, inner, 0)?
         } else {
             vec![m]
         };
@@ -1713,11 +1944,7 @@ fn subfigure(
         Some(Param::Str(s)) if !s.is_empty() => s.clone(),
         _ => r.name_of(def),
     };
-    let count = usize::try_from(e.int(2).unwrap_or(0)).unwrap_or(0);
-    if count > e.params.len().saturating_sub(3) {
-        return Err(bad("invalid subfigure member count"));
-    }
-    let members: Vec<usize> = (0..count).filter_map(|k| r.g.ptr(e, 3 + k)).collect();
+    let members = member_list(&r.g, e, 2)?;
     let nested = members.iter().any(|&m| f.entities[m].kind == 408);
     let node = if nested {
         u.add(AtfNode::new(
