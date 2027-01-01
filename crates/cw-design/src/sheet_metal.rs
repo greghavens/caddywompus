@@ -1146,12 +1146,7 @@ pub(crate) fn same_flange_inputs(before: &FeatureGeometry, after: &FeatureGeomet
         }
         _ => return false,
     }
-    // The place of the sheet's body may have moved since.
-    let mut after = after.clone();
-    for (now, then) in (after.body_slots_mut().into_iter()).zip(comparable.body_slots_mut()) {
-        *now = *then;
-    }
-    comparable == after
+    comparable.same_but_places(after)
 }
 
 impl Design {
