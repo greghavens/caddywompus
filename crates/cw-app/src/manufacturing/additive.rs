@@ -127,9 +127,8 @@ impl Action {
             Self::Simulate(_) => return Err("calculate the filament paths in the preview".into()),
             Self::Statistics | Self::Analysis { .. } => return Ok(summary(current(cam, root)?)),
             Self::File | Self::Scene { .. } => {
-                return self.export(cam, model, root, |name| {
-                    rfd::FileDialog::new().set_file_name(name).save_file()
-                });
+                let choose = |name: &str| rfd::FileDialog::new().set_file_name(name).save_file();
+                return self.export(cam, model, root, choose, &mut crate::saving::confirm);
             }
         };
         let previous = build_operation(cam, root);
@@ -356,20 +355,19 @@ impl Action {
         model: &InMemoryModel,
         root: ObjectId,
         choose: impl FnOnce(&str) -> Option<std::path::PathBuf>,
+        ask: crate::saving::Ask<'_>,
     ) -> Result<String, String> {
         use cw_cam::{
             additive::tmf::ExportOptions, enums::CAM3MFSupportInclusionType as Inclusion,
         };
-        let path = choose(if matches!(self, Self::File) {
+        let chosen = choose(if matches!(self, Self::File) {
             "build.cli"
         } else {
             "build.3mf"
         })
         .ok_or("save cancelled")?;
-        let staging =
-            tempfile::NamedTempFile::new_in(path.parent().ok_or("select an output folder")?)
-                .map_err(|e| e.to_string())?;
-        match self {
+        let target = crate::saving::Target::from(chosen);
+        let write = |path: &std::path::Path| match self {
             Self::Scene { supports, slices } => {
                 let options = ExportOptions {
                     slices: *slices,
@@ -381,17 +379,20 @@ impl Action {
                     ..Default::default()
                 };
                 options
-                    .export(cam, root, model, staging.path(), None)
-                    .map_err(|e| e.message)?;
+                    .export(cam, root, model, path, None)
+                    .map(drop)
+                    .map_err(|e| e.message)
             }
             Self::File => {
+                let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
                 current(cam, root)?
-                    .write_cli(&staging)
-                    .map_err(|e| e.to_string())?;
+                    .write_cli(&file)
+                    .map(drop)
+                    .map_err(|e| e.to_string())
             }
-            _ => return Err("select a build export".into()),
-        }
-        staging.persist(&path).map_err(|e| e.to_string())?;
+            _ => Err("select a build export".to_owned()),
+        };
+        let ((), path) = target.write(ask, write)?;
         Ok(path.display().to_string())
     }
 }
