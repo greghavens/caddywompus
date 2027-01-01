@@ -450,7 +450,7 @@ pub(super) fn attach(
                 continue;
             };
             // The part: the definition itself, or the part of the PMI entity.
-            let (pd, target_id) = if ex.is(def, "PRODUCT_DEFINITION") {
+            let (pd, target_id) = if super::product_definition(ex, def).is_some() {
                 (Some(def), String::new())
             } else {
                 let pd = c.product_of(def).or_else(|| {
