@@ -2133,6 +2133,7 @@ dependencies = [
  "cw-zip",
  "memmap2",
  "proptest",
+ "rustix 1.1.6",
  "zstd",
 ]
 
