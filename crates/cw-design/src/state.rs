@@ -340,6 +340,11 @@ pub(crate) struct State {
     pub(crate) open_sketch: Option<crate::feature_edit::OpenSketch>,
     /// Local feature inputs.
     pub feature_geometry: BTreeMap<u64, crate::geometry::FeatureGeometry>,
+    /// The bodies each feature was given, by what made them. Its geometry names them by
+    /// their places, which change with what comes before the feature.
+    pub given_bodies: BTreeMap<u64, Vec<Option<(u64, u32)>>>,
+    /// The features whose bodies are to be recorded.
+    pub ungiven: BTreeSet<u64>,
     /// A process-wide unique number that changes with every applied operation.
     pub revision: u64,
     /// Light bulbs set on occurrence paths through proxies.
@@ -541,6 +546,8 @@ impl State {
             derived_solids: BTreeMap::new(),
             open_sketch: None,
             feature_geometry: BTreeMap::new(),
+            given_bodies: BTreeMap::new(),
+            ungiven: BTreeSet::new(),
             revision: next_revision(),
             browser_groups: BTreeMap::new(),
             top_groups: BTreeMap::new(),
@@ -1146,6 +1153,8 @@ impl State {
                     dimensions,
                     &mut events,
                 )?;
+                self.given_bodies.remove(entry);
+                self.ungiven.insert(*entry);
                 self.feature_geometry.insert(*entry, spec.clone());
             }
             Op::SetSheetOperation {
@@ -1157,7 +1166,7 @@ impl State {
                 let Some(old) = self.feature_geometry.get(entry) else {
                     return Err(DesignError::bad_call("missing sheet operation"));
                 };
-                if old.sheet_input() != spec.sheet_input() {
+                if old.sheet_input().map(|s| s.0) != spec.sheet_input().map(|s| s.0) {
                     return Err(DesignError::bad_call("sheet owner changed"));
                 }
                 match (old, spec, dimensions) {
@@ -1290,7 +1299,10 @@ impl State {
                 }
                 self.sync_component_marker();
             }
-            Op::SetBodySlots { entry, places } => self.set_body_slots(*entry, places)?,
+            Op::BodiesGiven { entry, bodies } => {
+                self.ungiven.remove(entry);
+                self.given_bodies.insert(*entry, bodies.clone());
+            }
             Op::SetPicks { entry, items } => self.set_picks(*entry, items)?,
             Op::DeleteDirectBodies(bodies) => self.remove_direct_bodies(bodies),
             Op::SetSuppressed(list, suppressed) => {
@@ -1823,6 +1835,8 @@ impl State {
             self.record_dependency(sketch, index, crate::recompute::DEP_INPUT, events)?;
         }
         self.feature_geometry.insert(index, geometry.clone());
+        self.given_bodies.remove(&index);
+        self.ungiven.insert(index);
         self.note_profiles(index);
         Ok(())
     }
@@ -2374,6 +2388,8 @@ impl State {
             .pos(index)
             .ok_or_else(|| DesignError::internal("delete of an unknown entry"))?;
         let entry = self.entries.remove(pos);
+        self.given_bodies.remove(&index);
+        self.ungiven.remove(&index);
         if pos < self.marker {
             self.marker -= 1;
         }
