@@ -75,6 +75,16 @@ impl FeatureGeometry {
         copy.body_slots_mut().into_iter().map(|b| *b).collect()
     }
 
+    /// Whether two are the same apart from the places of their bodies, which change with
+    /// what comes before a feature.
+    pub(crate) fn same_but_places(&self, other: &Self) -> bool {
+        let (mut a, mut b) = (self.clone(), other.clone());
+        for (to, from) in b.body_slots_mut().into_iter().zip(a.body_slots_mut()) {
+            *to = *from;
+        }
+        a == b
+    }
+
     /// The edges and faces the feature was given by their number in a body: the body's place,
     /// whether it is an edge, and the number.
     fn picks_mut(&mut self) -> Vec<(usize, bool, &mut usize)> {
@@ -119,6 +129,40 @@ impl FeatureGeometry {
 }
 
 impl State {
+    /// Whether an operation leaves the bodies that features were given before at their
+    /// places, or is of a kind that has nothing to do with them.
+    pub(crate) fn leaves_bodies(&self, op: &Op) -> bool {
+        match op {
+            Op::Sketch(o) => {
+                use crate::sketch_geometry::SketchOp as S;
+                match o.changed_sketch() {
+                    Some(sketch) => !self.deps.iter().any(|d| d.supplier == sketch),
+                    None => matches!(
+                        o,
+                        S::Point { .. }
+                            | S::ProfileInput { .. }
+                            | S::Open { .. }
+                            | S::Close
+                            | S::SetFixed { .. }
+                    ),
+                }
+            }
+            Op::AddSketch(_)
+            | Op::AddFeature { .. }
+            | Op::AttachGeometry(_)
+            | Op::BodiesGiven { .. }
+            | Op::AddDependency { .. }
+            | Op::AddUserParameter { .. }
+            | Op::AddOccurrence { .. }
+            | Op::Activate(_)
+            | Op::SetLightBulbs(_)
+            | Op::RenameEntry(..)
+            | Op::Attribute(_)
+            | Op::SelectionSet(_) => true,
+            _ => self.given_bodies.is_empty(),
+        }
+    }
+
     /// The bodies a feature names by their places, as they are just before it.
     pub(crate) fn bodies_by_place(&self, entry: u64) -> Vec<Option<Made>> {
         let slots = (self.feature_geometry.get(&entry))
@@ -236,29 +280,6 @@ impl Design {
             self.commit("delete", true, vec![op])?;
         }
         Ok(suppressed)
-    }
-
-    /// The record of the bodies of features that have none, from before it was kept: they are
-    /// those at their places while nothing is suppressed.
-    pub(crate) fn missing_given(&mut self) -> DesignResult<Vec<Op>> {
-        let missing: Vec<u64> = (self.state.feature_geometry.iter())
-            .filter(|(entry, g)| {
-                !self.state.given_bodies.contains_key(entry) && !g.body_slots().is_empty()
-            })
-            .map(|(entry, _)| *entry)
-            .collect();
-        if missing.is_empty() {
-            return Ok(Vec::new());
-        }
-        self.at_end(|s| {
-            (missing.into_iter())
-                .map(|entry| Op::BodiesGiven {
-                    entry,
-                    bodies: s.bodies_by_place(entry),
-                })
-                .filter(|op| !matches!(op, Op::BodiesGiven { bodies, .. } if bodies.is_empty()))
-                .collect()
-        })
     }
 
     fn deletable_entries(&self, keys: &[EntryKey]) -> DesignResult<BTreeSet<u64>> {
@@ -408,13 +429,7 @@ impl Design {
                 return Ok(false);
             }
             self.begin_transaction("delete");
-            let recorded = (self.missing_given()).and_then(|ops| {
-                if ops.is_empty() {
-                    return Ok(());
-                }
-                self.commit("delete", true, ops)
-            });
-            if let Err(e) = recorded.and_then(|()| self.delete_and_follow(&picked)) {
+            if let Err(e) = self.delete_and_follow(&picked) {
                 self.abort_transaction()?;
                 return Err(e);
             }
@@ -812,5 +827,110 @@ mod tests {
         assert!(d.delete_direct_bodies(&keys[..1]).is_err());
         assert!(d.undo().unwrap());
         assert_eq!(volumes(&d), [4.0, 6.0]);
+    }
+
+    /// The design without the record of bodies, as it was saved before it was kept.
+    fn older(d: &Design) -> Design {
+        let mut journal = d.history().to_vec();
+        for t in &mut journal {
+            t.ops.retain(|op| !matches!(op, Op::BodiesGiven { .. }));
+        }
+        let mut old = Design::from_history(*d.seed(), journal).unwrap();
+        old.record_missing_bodies().unwrap();
+        old
+    }
+
+    #[test]
+    fn older_histories_get_the_record_from_when_each_feature_was_made() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        let group = |slot, edge| crate::EdgeGroup {
+            slots: vec![(slot, edge)],
+            size: "2 mm".to_owned(),
+            tangent: false,
+        };
+        d.set_entry_suppressed(keys[0], true).unwrap();
+        d.blend_solid_edges(&[group(1, 0)], true, true).unwrap();
+        let square = d.solid_bodies()[0].clone();
+        let beveled = d.solid_bodies()[1].clone();
+        let made = (0..beveled.edges().len())
+            .find(|e| {
+                let sides = beveled.topology().edge_faces(beveled.edges()[*e]);
+                sides.len() == 2 && beveled.edges().len() > square.edges().len() && *e > 0
+            })
+            .unwrap();
+        d.blend_solid_edges(&[group(1, made)], false, true).unwrap();
+        let blended = volumes(&d)[1];
+        let mut old = older(&d);
+        assert_eq!(old.history(), d.history());
+        let key = |old: &Design, i: usize| old.timeline_item(i).unwrap().unwrap();
+        let second = key(&old, 1);
+        assert_eq!(old.deletion_dependents(&[second]).unwrap(), []);
+        assert!(old.delete_object(second).unwrap());
+        assert_eq!(volumes(&old), [blended]);
+        let first = key(&old, 0);
+        old.set_entry_suppressed(first, false).unwrap();
+        assert_eq!(volumes(&old), [4.0, blended]);
+    }
+
+    #[test]
+    fn a_smaller_pattern_before_a_feature_leaves_it_its_body() {
+        let (mut d, _) = boxes(&["2 cm"]);
+        let row = crate::geometry::BodyPattern::Circular {
+            origin: [20.0, 0.0, 0.0],
+            axis: [0.0, 0.0, 1.0],
+            symmetric: false,
+        };
+        let pattern = d.pattern_bodies(&[0], row, &["3", "360 deg"], &[]).unwrap();
+        for x in ["3 cm", "4 cm"] {
+            d.add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane::XY,
+                &[x, "2 cm", "1 cm"],
+                3,
+            )
+            .unwrap();
+        }
+        let shell = d.add_shell(3, &[], "1 mm").unwrap();
+        let count = d.entry_parameters(pattern)[0];
+        d.set_parameter_expression(count, "2").unwrap();
+        let Some(FeatureGeometry::Shell { body, .. }) = d.feature_geometry(shell).unwrap() else {
+            panic!("a shell")
+        };
+        assert_eq!(body, 2);
+    }
+
+    #[test]
+    fn a_flange_changed_after_another_sheet_went_reopens() {
+        use crate::sheet_metal::SheetSide;
+        let mut d = Design::new_parametric();
+        let mut sheets = Vec::new();
+        for x in [0.0, 30.0] {
+            let sketch = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+            d.add_sketch_two_point_rectangle(sketch, [x, 0.0], [x + 10.0, 6.0])
+                .unwrap();
+            let side = SheetSide::Positive;
+            sheets.push(
+                d.add_base_flange(sketch, 0, "2.5 mm", "2.5 mm", side)
+                    .unwrap(),
+            );
+        }
+        let sheet = d.solid_bodies()[1].clone();
+        let edge = (sheet.edges().into_iter())
+            .position(|e| {
+                let ends = &edge_samples(&sheet, e)[..2];
+                (ends.iter()).all(|p| (p.y - 6.0).abs() < 1e-7 && p.z.abs() < 1e-7)
+            })
+            .unwrap();
+        let wall = d
+            .add_edge_flange(sheets[1], &[edge], "20 mm", "90 deg", false)
+            .unwrap();
+        let bent = volumes(&d)[1];
+        assert!(d.delete_object(sheets[0]).unwrap());
+        assert_eq!(volumes(&d), [bent]);
+        d.set_flange_radius_override(wall, Some("4 mm")).unwrap();
+        let changed = volumes(&d);
+        assert_ne!(changed, [bent]);
+        let again = Design::from_history(*d.seed(), d.history().to_vec()).unwrap();
+        assert_eq!(volumes(&again), changed);
     }
 }
