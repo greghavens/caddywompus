@@ -805,8 +805,23 @@ impl Sketch {
         // new constraint, or the other entity moves; when neither will do it is refused.
         let contacts = self.contacts();
         let (mut refused, mut recorded) = (None, None);
-        for moves in std::iter::once(c.clone()).chain(c.exchanged()) {
-            let plan = match solve(&moves) {
+        // Either entity as a whole, then only what is free of both.
+        let ways = std::iter::once(Some(c.clone()))
+            .chain(c.exchanged().map(Some))
+            .chain(std::iter::once(None));
+        for moves in ways {
+            let planned = match &moves {
+                Some(moves) => solve(moves),
+                None => self.plan_least_move(&c).and_then(|plan| {
+                    self.verify_plan(&plan, Some(&c), None)?;
+                    if holds(&plan) == Some(false) {
+                        return Err(conflict());
+                    }
+                    Ok(plan)
+                }),
+            };
+            let moves = moves.unwrap_or_else(|| c.clone());
+            let plan = match planned {
                 Ok(plan) => plan,
                 Err(e) => {
                     refused.get_or_insert(e);
