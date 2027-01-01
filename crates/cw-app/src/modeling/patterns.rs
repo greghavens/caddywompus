@@ -52,6 +52,15 @@ impl Selection {
             if picked.directions.len() >= 2 {
                 continue;
             }
+            // One that stands for stored coordinates gives those, and no link to itself.
+            if let Some((origin, vector)) = shell.stored_axis(obj) {
+                picked.directions.push(Direction {
+                    origin,
+                    vector,
+                    guide: None,
+                });
+                continue;
+            }
             if for_pattern && id.starts_with("curve:") {
                 let ids = curves.get_or_insert_with(|| {
                     let mut ids = std::collections::HashMap::new();
@@ -98,7 +107,7 @@ impl Selection {
                 }
             }
         }
-        if picked.directions.is_empty() {
+        if picked.directions.is_empty() || shell.has_edited_picks() {
             picked
                 .directions
                 .extend(
