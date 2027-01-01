@@ -22,6 +22,7 @@ use cw_cam::{
     document::{CamDocument, Manufacturing},
     model::InMemoryModel,
 };
+use cw_design::export::place::{Allowed, Consent, PlaceError, place};
 use cw_design::{Design, Document};
 
 use crate::camera::{Camera, SceneOrientation};
@@ -920,7 +921,15 @@ impl Documents {
             }
             d.stage_products()?;
             if is_f3d {
-                d.doc.export_f3d(path)?;
+                // As a design file, an archive is saved under a free name.
+                let none = Consent::default();
+                place(path, Allowed::Consent(&none), |p| d.doc.export_f3d(p)).map_err(
+                    |e| match e {
+                        PlaceError::Write(e) => AppError::from(e),
+                        PlaceError::InTheWay(_) => AppError::bad_call("the file already exists"),
+                        e => AppError::bad_call(format!("cannot write the file: {e}")),
+                    },
+                )?;
                 self.notices.push(DocumentNotice::Saved(id));
                 return Ok(false);
             }
