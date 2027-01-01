@@ -1047,4 +1047,23 @@ mod tests {
         let right = |d: &Design, i: usize| d.solid_bodies()[i].bounding_box().max.x;
         assert!(right(&old, 2) > 8.0 && right(&old, 1) < 4.0);
     }
+
+    #[test]
+    fn a_design_made_direct_opens_as_it_was_saved() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        d.set_entry_suppressed(keys[0], true).unwrap();
+        d.add_shell(1, &[], "1 mm").unwrap();
+        d.set_entry_suppressed(keys[0], false).unwrap();
+        d.set_design_type(crate::DesignType::Direct).unwrap();
+        // Without the record the shell was made on the second body by then.
+        let mut journal = d.history().to_vec();
+        for t in &mut journal {
+            t.ops.retain(|op| !matches!(op, Op::BodiesGiven { .. }));
+        }
+        let saved = Design::from_history(*d.seed(), journal).unwrap();
+        assert!(volumes(&saved)[1] < 6.0);
+        let old = older(&d);
+        assert_eq!(volumes(&old), volumes(&saved));
+        assert_eq!(old.history(), saved.history());
+    }
 }
