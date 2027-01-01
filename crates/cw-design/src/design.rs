@@ -328,9 +328,8 @@ impl Design {
     /// Adds the record of their bodies to the features of a history from before it was
     /// kept: those at the places each was given, as the design was when it was.
     pub(crate) fn record_missing_bodies(&mut self) -> DesignResult<()> {
-        let missing =
-            (self.state.ungiven.iter()).any(|entry| !self.state.bodies_by_place(*entry).is_empty());
-        if missing {
+        // Also for a feature that is gone by now and comes back when that is undone.
+        if (self.journal.iter()).any(|t| State::lacks_bodies(&t.ops)) {
             self.replay(true)?;
         }
         self.state.ungiven.clear();
