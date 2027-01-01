@@ -800,7 +800,8 @@ impl Design {
         })
     }
 
-    /// Read a pattern's driving entity in the current design session.
+    /// Read a pattern's driving entity in the current design session: `None` for a
+    /// direction that is not linked to one.
     ///
     /// # Errors
     /// A stale feature or a missing sketch or construction entity.
@@ -818,6 +819,7 @@ impl Design {
                 return Ok(None);
             };
             Ok(Some(match guide {
+                PatternGuide::Own => return Ok(None),
                 PatternGuide::Construction(target) => {
                     let kind = if matches!(layout, BodyPattern::Reflection { .. }) {
                         ConstructionKind::Plane
@@ -860,7 +862,7 @@ impl Design {
         layout: crate::geometry::BodyPattern,
         expressions: &[&str],
         suppressed: &[usize],
-        guides: &[PatternInput],
+        guides: &[Option<PatternInput>],
     ) -> DesignResult<EntryKey> {
         use crate::geometry::BodyPattern;
         api(|| {
@@ -900,10 +902,17 @@ impl Design {
                     Ok((role.to_string(), self.evaluate_expression(expr, unit)?))
                 })
                 .collect::<DesignResult<Vec<_>>>()?;
-            let guides = guides
+            let linked = guides
+                .iter()
+                .rposition(Option::is_some)
+                .map_or(0, |i| i + 1);
+            let guides = guides[..linked]
                 .iter()
                 .cloned()
-                .map(|input| self.pattern_guide(input))
+                .map(|input| match input {
+                    Some(input) => self.pattern_guide(input),
+                    None => Ok(crate::geometry::PatternGuide::Own),
+                })
                 .collect::<DesignResult<Vec<_>>>()?;
             let layout = self
                 .state
@@ -2189,6 +2198,8 @@ impl crate::state::State {
         let mut current = layout.clone();
         for (i, guide) in guides.iter().enumerate() {
             let (point, unit) = match guide {
+                // Each direction has or lacks its link by itself.
+                PatternGuide::Own => continue,
                 PatternGuide::Line(k, j) => {
                     self.path_segments(&[(*k, *j)])?.first()?.line_axis()?
                 }
@@ -2692,7 +2703,7 @@ mod imported_body_tests {
             },
             &["2", "180 deg"],
             &[],
-            std::slice::from_ref(&guide),
+            &[Some(guide.clone())],
         )?;
         assert_eq!(d.pattern_input(ring, 0)?, Some(guide));
         assert!((d.solid_bodies()[1].bounding_box().min.x - 3.5).abs() < 1e-6);
@@ -2703,6 +2714,75 @@ mod imported_body_tests {
         assert!((d.solid_bodies()[1].bounding_box().min.x - 3.5).abs() < 1e-6);
         let copy = Design::from_history(*d.seed(), d.history().to_vec())?;
         assert_eq!(copy.solid_bodies().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn each_direction_of_a_grid_keeps_or_lacks_its_own_link() -> DesignResult<()> {
+        use crate::geometry::{BodyPattern, PatternGuide};
+        use crate::sketch_geometry::{SketchItem, SketchPointRef};
+        for linked in [[true, true], [true, false], [false, true], [false, false]] {
+            let mut d = Design::new_parametric();
+            let k = d.add_sketch_on_frame(None, SketchPlane::XY)?;
+            d.add_sketch_line(k, [0., -5., 0.], [3., -5., 0.])?;
+            d.add_sketch_line(k, [0., -9., 0.], [0., -6., 0.])?;
+            let small = &["1 cm", "1 cm", "1 cm"];
+            d.add_primitive(PrimitiveShape::Box, SketchPlane::XY, small, 3)?;
+            let guides = [0, 1].map(|i| linked[i].then_some(PatternInput::Line(k, i)));
+            let grid = d.pattern_bodies_with_guides(
+                &[0],
+                BodyPattern::Rectangular {
+                    directions: [[1., 0., 0.], [0., 1., 0.]],
+                    spacing: true,
+                    symmetric: [false; 2],
+                },
+                &["2", "2", "3 cm", "4 cm"],
+                &[],
+                &guides,
+            )?;
+            for (i, guide) in guides.iter().enumerate() {
+                assert_eq!(d.pattern_input(grid, i)?.is_some(), guide.is_some());
+            }
+            // Both lines turn by a quarter: a linked direction goes with its own.
+            let end = |i| SketchItem::Point(SketchPointRef::End(i));
+            d.drag_sketch_item(k, end(0), [3., -5.], [0., -2.])?;
+            d.drag_sketch_item(k, end(1), [0., -6.], [-3., -9.])?;
+            let check = |d: &Design| -> DesignResult<()> {
+                let at: Vec<[f64; 2]> = d
+                    .body_pattern_matrices(d.entries()[2])?
+                    .iter()
+                    .map(|m| [m.as_array()[3], m.as_array()[7]])
+                    .collect();
+                let first = if linked[0] { [0., 3.] } else { [3., 0.] };
+                let second = if linked[1] { [-4., 0.] } else { [0., 4.] };
+                let both = [first[0] + second[0], first[1] + second[1]];
+                for wanted in [[0., 0.], first, second, both] {
+                    assert!(
+                        at.iter()
+                            .any(|q| (q[0] - wanted[0]).hypot(q[1] - wanted[1]) < 1e-9),
+                        "{linked:?}: {at:?}"
+                    );
+                }
+                Ok(())
+            };
+            check(&d)?;
+            check(&Design::from_history(*d.seed(), d.history().to_vec())?)?;
+        }
+        // As files have them from before directions could be without a link among others:
+        // none, the first, or both.
+        let sketch = 7;
+        for (text, guides) in [
+            ("[]", vec![]),
+            (r#"[{"Line":[7,0]}]"#, vec![PatternGuide::Line(sketch, 0)]),
+            (
+                r#"[{"Line":[7,0]},{"Line":[7,1]}]"#,
+                vec![PatternGuide::Line(sketch, 0), PatternGuide::Line(sketch, 1)],
+            ),
+        ] {
+            let read: Vec<PatternGuide> = serde_json::from_str(text).unwrap();
+            assert_eq!(read, guides);
+            assert_eq!(serde_json::to_string(&guides).unwrap(), text);
+        }
         Ok(())
     }
 
