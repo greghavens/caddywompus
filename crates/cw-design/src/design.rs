@@ -12,6 +12,7 @@
 //! minimum recompute; the design is a pure function of its history, so undo removes the
 //! latest undoable transaction and rebuilds.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use cw_expr::is_valid_parameter_name;
@@ -245,11 +246,18 @@ impl Design {
         let mut recorded = self.record_before(&ops)?;
         let ops = self.redirected(ops)?;
         recorded.extend(ops);
-        self.commit_recorded(label, undoable, recorded)
+        self.commit_ops_as(label, undoable, recorded, true)
     }
 
-    /// As [`Self::commit`] for operations that are complete as they are.
-    fn commit_recorded(&mut self, label: &str, undoable: bool, ops: Vec<Op>) -> DesignResult<()> {
+    /// Applies and records one transaction. Without `record` nothing is added to it for
+    /// features whose bodies are not recorded, as when it is done again.
+    fn commit_ops_as(
+        &mut self,
+        label: &str,
+        undoable: bool,
+        ops: Vec<Op>,
+        record: bool,
+    ) -> DesignResult<()> {
         let mut events = Vec::new();
         for op in &ops {
             match self.state.apply(op) {
@@ -284,7 +292,9 @@ impl Design {
             }
             ops.extend(follow);
         }
-        ops.extend(self.record_given()?);
+        if record {
+            ops.extend(self.record_given()?);
+        }
         if !self.state.given_bodies.is_empty()
             && !(ops.iter()).all(|op| self.state.leaves_bodies(op))
         {
@@ -344,7 +354,45 @@ impl Design {
             }
             recorded.extend(more);
         }
+        // A feature that does not find all its bodies now has those it was given.
+        let wanting: BTreeSet<u64> = (self.state.ungiven.iter().copied())
+            .filter(|entry| self.state.names_bodies(*entry))
+            .collect();
+        if !wanting.is_empty() {
+            for op in self.bodies_when_given(&wanting)? {
+                self.state.apply(&op)?;
+                recorded.push(op);
+            }
+        }
         Ok(recorded)
+    }
+
+    /// The records of the bodies at the places features were given, as the design was right
+    /// then.
+    fn bodies_when_given(&mut self, wanted: &BTreeSet<u64>) -> DesignResult<Vec<Op>> {
+        let mut state = State::new(self.state.uid, &self.seed);
+        state.sketches.replaying = true;
+        let (mut sink, mut found) = (Vec::new(), BTreeMap::new());
+        for t in &self.journal {
+            for op in &t.ops {
+                state.apply(op)?;
+                for entry in state.ungiven.clone() {
+                    if !wanted.contains(&entry) {
+                        state.ungiven.remove(&entry);
+                        continue;
+                    }
+                    // What comes before it has to be known; what follows may not be yet.
+                    let _ = compute_minimum(&mut state, self.computer.as_mut(), &mut sink);
+                    if let Some(bodies) = state.bodies_by_place(entry) {
+                        found.insert(entry, Op::BodiesGiven { entry, bodies });
+                        state.ungiven.remove(&entry);
+                    }
+                }
+            }
+            compute_minimum(&mut state, self.computer.as_mut(), &mut sink)?;
+            sink.clear();
+        }
+        Ok(found.into_values().collect())
     }
 
     /// Withdraws the transaction just committed (a creation whose result failed) and
@@ -481,7 +529,7 @@ impl Design {
             };
             let label = t.label.clone();
             let redo = std::mem::take(&mut self.redo);
-            let result = self.commit_recorded(&t.label, t.undoable, t.ops);
+            let result = self.commit_ops_as(&t.label, t.undoable, t.ops, false);
             self.redo = redo;
             result?;
             self.events.deliver(&[DesignEvent::Redone { label }]);
