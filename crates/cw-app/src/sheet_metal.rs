@@ -1,4 +1,5 @@
 //! Sheet features on the active design and a read-only developed view.
+use crate::saving::{Ask, Target};
 use crate::{
     bodies::BodyMeshes,
     documents::DocId,
@@ -896,8 +897,10 @@ impl Shell {
     }
 
     /// Runs the export to `path`, reporting the outcome in the status line.
-    fn finish_flat_export(&mut self, path: &std::path::Path, form: &FlatExport) {
-        self.status = match self.export_flat(path, form) {
+    fn finish_flat_export(&mut self, target: Target, form: &FlatExport, ask: Ask<'_>) {
+        let path = target.path.clone();
+        let written = target.write(ask, |p| self.export_flat(p, form));
+        self.status = match written.map(|(unit, _)| unit) {
             Ok(None) => format!("Exported {}", path.display()),
             Ok(Some(_)) => format!(
                 "Exported {} in centimetres: DXF has no nautical-mile unit",
@@ -926,7 +929,8 @@ impl Shell {
             }
             self.flat_export = Some(form);
         } else {
-            self.finish_flat_export(std::path::Path::new(argument), &form);
+            let target = Target::from(std::path::PathBuf::from(argument));
+            self.finish_flat_export(target, &form, &mut |_| false);
         }
     }
 
@@ -1024,7 +1028,7 @@ impl Shell {
         else {
             return;
         };
-        self.finish_flat_export(&path, &form);
+        self.finish_flat_export(path.into(), &form, &mut crate::saving::confirm);
     }
     pub(crate) fn in_flat_pattern(&self) -> bool {
         self.flat_view.as_ref().is_some_and(|v| {
