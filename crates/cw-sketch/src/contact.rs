@@ -154,10 +154,21 @@ impl Round {
                 e.major_radius(),
                 e.minor_radius(),
             ),
-            _ => {
-                let r = radius_of(g)?;
-                of(centre_of(g)?, Vector3::X, Vector3::Z, r, r)
-            }
+            CurveGeometry::Circle(c) => of(
+                c.center(),
+                c.reference_vector(),
+                c.normal(),
+                c.radius(),
+                c.radius(),
+            ),
+            CurveGeometry::Arc(a) => of(
+                a.center(),
+                a.reference_vector(),
+                a.normal(),
+                a.radius(),
+                a.radius(),
+            ),
+            _ => return None,
         })
     }
 
@@ -166,6 +177,17 @@ impl Round {
         let [a, b] = self.axes;
         let (x, y) = (a.dot(n), b.dot(n));
         (a * x + b * y) * (1.0 / x.hypot(y))
+    }
+
+    /// The unit normal of its plane.
+    pub(crate) fn normal(&self) -> Vector3 {
+        self.axes[0].cross(self.axes[1]).normalized()
+    }
+
+    /// Whether the line through `at` along the unit `d` lies in its plane.
+    fn holds_line(&self, at: Point3, d: Vector3) -> bool {
+        let n = self.normal();
+        (at - self.centre).dot(n).abs() <= CONTACT_TOL && d.dot(n).abs() <= CONTACT_TOL
     }
 
     /// The distance from the centre to the tangent line with the unit normal `n`.
@@ -220,7 +242,11 @@ fn tangent(a: &CurveGeometry, b: &CurveGeometry) -> Option<bool> {
     let gap = match (a, b) {
         (CurveGeometry::Line(l), g) | (g, CurveGeometry::Line(l)) => {
             let round = Round::of(g)?;
-            let normal = Vector3::Z.cross(l.direction().normalized());
+            let d = l.direction().normalized();
+            if !round.holds_line(l.start(), d) {
+                return Some(false);
+            }
+            let normal = round.normal().cross(d);
             (point_line_distance(round.centre, l) - round.extent(normal)).abs()
         }
         (g, h) if radius_of(g).is_none() || radius_of(h).is_none() => {
@@ -228,7 +254,17 @@ fn tangent(a: &CurveGeometry, b: &CurveGeometry) -> Option<bool> {
         }
         (g, h) => {
             let (ra, rb) = (radius_of(g)?, radius_of(h)?);
-            let d = centre_of(g)?.distance_to(centre_of(h)?);
+            let (one, two) = (Round::of(g)?, Round::of(h)?);
+            if sine(one.normal(), two.normal()) > CONTACT_TOL
+                || (two.centre - one.centre).dot(one.normal()).abs() > CONTACT_TOL
+            {
+                return Some(false);
+            }
+            let d = one.centre.distance_to(two.centre);
+            // One circle on the other touches nowhere in particular.
+            if d <= JOINT_TOL {
+                return Some(false);
+            }
             (d - (ra + rb)).abs().min((d - (ra - rb).abs()).abs())
         }
     };
@@ -933,10 +969,13 @@ fn across(l: &SketchLine, p: Point3) -> (Vector3, f64) {
     }
 }
 
-fn reflect(p: Point3, (at, dir): (Point3, Vector3)) -> Point3 {
-    let v = p - at;
-    let along = dir * v.dot(dir);
-    at + along * 2.0 - v
+pub(crate) fn reflect(p: Point3, (at, dir): (Point3, Vector3)) -> Point3 {
+    // Across the upright plane through the line, as mirrored curves are: the height stays.
+    let n = dir
+        .cross(Vector3::Z)
+        .try_normalized()
+        .unwrap_or(Vector3::ZERO);
+    p - n * (2.0 * (p - at).dot(n))
 }
 
 /// The middle of a line or arc.
@@ -1036,6 +1075,14 @@ mod tests {
         );
         assert_eq!(s.positions(), before);
         assert_eq!(s.constraints().len(), 1);
+        // Nor do free radii meet both by making one circle of the two.
+        let mut free = sketch();
+        let (a2, b2) = (
+            circle(&mut free, p(0., 0.), 1.),
+            circle(&mut free, p(3., 0.), 2.),
+        );
+        free.add_tangent(Some(a2), Some(b2)).unwrap();
+        assert!(free.add_concentric(Some(a2), Some(b2)).is_err());
         // One that the tangency can follow is taken, and both hold.
         let l = line(&mut s, p(-5., -4.), p(5., -4.));
         s.add_tangent(Some(l), Some(b)).unwrap();
