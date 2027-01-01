@@ -81,6 +81,103 @@ fn param(r: &Record, i: usize) -> Result<&Param> {
         .ok_or_else(|| bad(format!("{} lacks parameter {}", r.name, i + 1)))
 }
 
+/// A sense or orientation; one that is there and is neither true nor false is no answer.
+fn flag(p: &Param) -> Result<bool> {
+    match p {
+        Param::Unset | Param::Derived => Ok(true),
+        p => p.as_bool().ok_or_else(|| bad("expected true or false")),
+    }
+}
+
+/// Records that place or describe a representation's geometry and are none themselves.
+fn is_helper(name: &str) -> bool {
+    [
+        "AXIS",
+        "CARTESIAN_",
+        "DIRECTION",
+        "PLACEMENT",
+        "CAMERA",
+        "COORDINATES_LIST",
+        "ANNOTATION",
+        "DRAUGHTING",
+        "TESSELLATED_ANNOTATION",
+    ]
+    .iter()
+    .any(|start| name.starts_with(start))
+        || name.ends_with("REPRESENTATION_ITEM")
+        || name.ends_with("STYLED_ITEM")
+        || name.ends_with("CALLOUT")
+}
+
+/// Geometry of any kind that no product comes to, with its type: the items of shape
+/// representations not in `held`, and bodies, meshes and curve sets that nothing uses. What
+/// the held items are made of is reached through them.
+fn unreached(ex: &Exchange, held: &std::collections::HashSet<u64>) -> Vec<(u64, String)> {
+    let mut reached = std::collections::HashSet::new();
+    let mut todo: Vec<u64> = held.iter().copied().collect();
+    while let Some(id) = todo.pop() {
+        if reached.insert(id) {
+            for r in ex.get(id).into_iter().flatten() {
+                r.params.iter().for_each(|p| references(p, &mut todo));
+            }
+        }
+    }
+    // What is used by something other than its look, its layer and its representation.
+    let mut used = std::collections::HashSet::new();
+    let mut listed = std::collections::BTreeSet::new();
+    for &id in &ex.order {
+        for r in ex.get(id).into_iter().flatten() {
+            let n = r.name.as_str();
+            let mut named = Vec::new();
+            r.params.iter().for_each(|p| references(p, &mut named));
+            if n.ends_with("REPRESENTATION") {
+                if n.ends_with("SHAPE_REPRESENTATION")
+                    || n == "CONSTRUCTIVE_GEOMETRY_REPRESENTATION"
+                {
+                    listed.extend(rep_items(ex, id));
+                }
+            } else if !(n.ends_with("STYLED_ITEM")
+                || matches!(
+                    n,
+                    "PRESENTATION_LAYER_ASSIGNMENT"
+                        | "INVISIBILITY"
+                        | "GEOMETRIC_ITEM_SPECIFIC_USAGE"
+                        | "ITEM_IDENTIFIED_REPRESENTATION_USAGE"
+                ))
+            {
+                used.extend(named);
+            }
+        }
+    }
+    let read =
+        |n: &str| BODY_ITEMS.contains(&n) || MESH_ITEMS.contains(&n) || SET_ITEMS.contains(&n);
+    ex.order
+        .iter()
+        .filter(|id| !reached.contains(id))
+        .filter_map(|&id| {
+            let records = ex.get(id)?;
+            let name = records
+                .iter()
+                .find(|r| read(&r.name))
+                .or_else(|| records.first())?
+                .name
+                .as_str();
+            let geometry =
+                (listed.contains(&id) && !is_helper(name)) || (read(name) && !used.contains(&id));
+            geometry.then(|| (id, name.to_owned()))
+        })
+        .collect()
+}
+
+/// Every record a value refers to.
+fn references(p: &Param, out: &mut Vec<u64>) {
+    match p {
+        Param::List(l) => l.iter().for_each(|p| references(p, out)),
+        Param::Typed(_, p) => references(p, out),
+        p => out.extend(p.as_ref()),
+    }
+}
+
 impl<'a> Reader<'a> {
     fn rec(&self, id: u64) -> Result<&'a [Record]> {
         self.ex
@@ -115,8 +212,12 @@ impl<'a> Reader<'a> {
             .as_list()
             .ok_or_else(|| bad("point coordinates"))?
             .iter()
-            .filter_map(Param::as_f64)
-            .collect();
+            .map(Self::real)
+            .collect::<Result<_>>()?;
+        if !(1..=3).contains(&c.len()) {
+            return Err(bad(format!("#{id} has {} coordinates", c.len())));
+        }
+        // A point of fewer dimensions lies on the axes it does not name.
         let s = self.scale;
         Ok(Point3::new(
             c.first().copied().unwrap_or(0.0) * s,
@@ -131,8 +232,12 @@ impl<'a> Reader<'a> {
             .as_list()
             .ok_or_else(|| bad("direction ratios"))?
             .iter()
-            .filter_map(Param::as_f64)
-            .collect();
+            .map(Self::real)
+            .collect::<Result<_>>()?;
+        if !(1..=3).contains(&c.len()) {
+            return Err(bad(format!("#{id} has {} coordinates", c.len())));
+        }
+        // A point of fewer dimensions lies on the axes it does not name.
         let v = Vector3::new(
             c.first().copied().unwrap_or(0.0),
             c.get(1).copied().unwrap_or(0.0),
@@ -646,7 +751,7 @@ impl BodyBuilder<'_, '_> {
         let v1 = self.vertex(self.rd.reference(param(r, 1)?)?)?;
         let v2 = self.vertex(self.rd.reference(param(r, 2)?)?)?;
         let curve = self.rd.curve(self.rd.reference(param(r, 3)?)?)?;
-        let same = param(r, 4)?.as_bool().unwrap_or(true);
+        let same = flag(param(r, 4)?)?;
         // The exchange edge runs along its curve.
         let (s, e) = if same { (v1, v2) } else { (v2, v1) };
         let (p0, p1) = (self.x.vertices[s], self.x.vertices[e]);
@@ -735,14 +840,14 @@ impl BodyBuilder<'_, '_> {
             .and_then(Param::as_ref)
             .ok_or_else(|| bad(format!("face #{id} has no surface")))?;
         let surface_kind = self.rd.ex.name(surf_id).unwrap_or_default();
-        let same_sense = r.params.get(3).and_then(Param::as_bool).unwrap_or(true);
+        let same_sense = flag(param(r, 3)?)?;
         let mut loops: Vec<(bool, Vec<XCoedge>)> = Vec::new();
         for b in bounds {
             let bid = self.rd.reference(b)?;
             let br = self.rd.simple(bid)?;
             let outer = br.name == "FACE_OUTER_BOUND";
             let lid = self.rd.reference(param(br, 1)?)?;
-            let orient = param(br, 2)?.as_bool().unwrap_or(true);
+            let orient = flag(param(br, 2)?)?;
             let lr = self.rd.simple(lid)?;
             let mut cs = match lr.name.as_str() {
                 "EDGE_LOOP" => {
@@ -750,7 +855,7 @@ impl BodyBuilder<'_, '_> {
                     for oe in param(lr, 1)?.as_list().ok_or_else(|| bad("loop edges"))? {
                         let oer = self.rd.by_name(self.rd.reference(oe)?, "ORIENTED_EDGE")?;
                         let ec = self.rd.reference(param(oer, 3)?)?;
-                        let o = param(oer, 4)?.as_bool().unwrap_or(true);
+                        let o = flag(param(oer, 4)?)?;
                         let (edge, same) = self.edge(ec)?;
                         cs.push(XCoedge {
                             edge,
@@ -1406,6 +1511,7 @@ fn units(ex: &Exchange) -> (Option<AtfUnit>, f64, f64) {
             if ex.is(u, "LENGTH_UNIT") {
                 len = length_factor(ex, u);
             } else if ex.is(u, "PLANE_ANGLE_UNIT") {
+                // A unit that cannot be made out leaves the angles in radians.
                 ang = angle_factor(ex, u).unwrap_or(1.0);
             }
         }
@@ -1582,13 +1688,6 @@ const STRUCTURE: [&str; 13] = [
 /// The records the assembly structure refers to and the file does not hold, each with a
 /// record that refers to it.
 fn missing_structure(ex: &Exchange) -> std::collections::BTreeMap<u64, u64> {
-    fn references(p: &Param, out: &mut Vec<u64>) {
-        match p {
-            Param::List(l) => l.iter().for_each(|p| references(p, out)),
-            Param::Typed(_, p) => references(p, out),
-            p => out.extend(p.as_ref()),
-        }
-    }
     let mut out = std::collections::BTreeMap::new();
     for kind in STRUCTURE {
         for id in ex.all(kind) {
@@ -2988,13 +3087,11 @@ pub fn read_with_options(
             .flat_map(|&rep| related_reps(&ex, rep))
             .flat_map(|rep| rep_items(&ex, rep))
             .collect();
-        for id in BODY_ITEMS.iter().flat_map(|kind| ex.all(kind)) {
-            if !held.contains(&id) {
-                lost(
-                    events,
-                    format!("item #{id}: no component of the file holds this body"),
-                );
-            }
+        for (id, kind) in unreached(&ex, &held) {
+            lost(
+                events,
+                format!("item #{id} ({kind}): no component of the file holds this geometry"),
+            );
         }
     }
     let any_assembly = products.values().any(|p| !p.children.is_empty());
@@ -3203,6 +3300,8 @@ pub fn read_with_options(
         // References to items the file does not hold: what they stood for is missing. The
         // representations themselves are looked for with the assembly structure.
         let mut dangling = std::collections::BTreeSet::new();
+        let mut unread = std::collections::BTreeSet::new();
+        let mut lost_items = Vec::new();
         for &rep in &p.reps {
             for r in related_reps(st.ex, rep) {
                 for it in rep_items(st.ex, r) {
@@ -3220,8 +3319,22 @@ pub fn read_with_options(
                     if wanted && !items.contains(&it) {
                         items.push(it);
                     }
+                    let other = st.ex.get(it).and_then(|v| v.first());
+                    if let Some(other) = other
+                        && !wanted
+                        && !is_helper(&other.name)
+                        && unread.insert(it)
+                    {
+                        lost_items.push(format!(
+                            "item #{it}: geometry of type {} is not read",
+                            other.name
+                        ));
+                    }
                 }
             }
+        }
+        for message in lost_items {
+            events.object(Severity::Error, None, message);
         }
         for id in dangling {
             events.object(
