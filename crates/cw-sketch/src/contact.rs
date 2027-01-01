@@ -19,7 +19,7 @@ use crate::entity::{CurveGeometry, CurveKind, EntityId, FitCondition, SketchEnti
 use crate::error::SketchError;
 use crate::sketch::{Sketch, reflect_curve, scale_about_point, transform_curve};
 use crate::solve::{centre_of, features, radius_of};
-use crate::touch::{Carrier, touch};
+use crate::touch::{Carrier, error_at, is_same, near_touches, touch};
 
 /// The tolerance a solved tangency or symmetry must meet (cm; the sine of an angle).
 const CONTACT_TOL: f64 = 1e-7;
@@ -172,35 +172,45 @@ impl Round {
         })
     }
 
-    /// From the centre to the point of the curve whose outward normal is the unit `n`.
-    fn reach(&self, n: Vector3) -> Vector3 {
-        let [a, b] = self.axes;
-        let (x, y) = (a.dot(n), b.dot(n));
-        (a * x + b * y) * (1.0 / x.hypot(y))
-    }
-
     /// The unit normal of its plane.
     pub(crate) fn normal(&self) -> Vector3 {
         self.axes[0].cross(self.axes[1]).normalized()
     }
 
-    /// The point and the direction at an angle from its first axis.
-    pub(crate) fn at(&self, t: f64) -> (Point3, Vector3) {
+    /// The point at an angle from its first axis, and the first two derivatives there.
+    pub(crate) fn at(&self, t: f64) -> (Point3, Vector3, Vector3) {
         let [a, b] = self.axes;
         let (sin, cos) = t.sin_cos();
-        (self.centre + a * cos + b * sin, b * cos - a * sin)
+        let out = a * cos + b * sin;
+        (self.centre + out, b * cos - a * sin, -out)
+    }
+
+    /// The two angles at which it runs along `way`, as far as that lies in its plane, the
+    /// one where it runs the same way first.
+    pub(crate) fn parallel(&self, way: Vector3) -> Vec<f64> {
+        let [a, b] = self.axes;
+        // The direction is b cos t - a sin t.
+        let (x, y) = (way.dot(a) / a.dot(a), way.dot(b) / b.dot(b));
+        if way.dot(a.normalized()).hypot(way.dot(b.normalized())) <= 1e-12 {
+            return Vec::new();
+        }
+        let t = (-x).atan2(y);
+        vec![t, t + std::f64::consts::PI]
     }
 
     /// Whether another one is the same curve.
     pub(crate) fn is_same(&self, other: &Self) -> bool {
         let n = self.normal();
-        self.centre.distance_to(other.centre) <= JOINT_TOL
+        // To rounding, against the size of the curves.
+        let size = self.axes[0].length().max(self.axes[1].length());
+        let near = JOINT_TOL.min(1e-8 * size);
+        self.centre.distance_to(other.centre) <= near
             && sine(n, other.normal()) <= JOINT_TOL
             && (0..8).all(|i| {
                 let u = self.axes[0].normalized();
                 let (sin, cos) = (f64::from(i) * std::f64::consts::FRAC_PI_8).sin_cos();
                 let way = u * cos + n.cross(u) * sin;
-                (self.extent(way) - other.extent(way)).abs() <= JOINT_TOL
+                (self.extent(way) - other.extent(way)).abs() <= near
             })
     }
 
@@ -210,41 +220,18 @@ impl Round {
     }
 }
 
-/// The shortest move of `b` that makes it touch `a`, from outside or inside.
-pub(crate) fn touching_shift(a: &Round, b: &Round) -> Vector3 {
-    // The points with one normal (from inside) or opposite normals (from outside) meet.
-    let shift = |t: f64, side: f64| {
-        let n = Vector3::new(t.cos(), t.sin(), 0.0);
-        (a.centre + a.reach(n)) - (b.centre + b.reach(n) * side)
-    };
-    const STEPS: u32 = 360;
-    let step = std::f64::consts::TAU / f64::from(STEPS);
-    let mut best: Option<Vector3> = None;
-    for side in [1.0, -1.0] {
-        let length = |t: f64| shift(t, side).length();
-        for i in 0..STEPS {
-            let t = f64::from(i) * step;
-            if length(t) > length(t - step) || length(t) > length(t + step) {
-                continue;
-            }
-            // Golden section about each least sample.
-            let ratio = (5_f64.sqrt() - 1.0) / 2.0;
-            let (mut low, mut high) = (t - step, t + step);
-            for _ in 0..80 {
-                let (p, q) = (high - (high - low) * ratio, low + (high - low) * ratio);
-                if length(p) <= length(q) {
-                    high = q;
-                } else {
-                    low = p;
-                }
-            }
-            let found = shift((low + high) / 2.0, side);
-            if best.is_none_or(|b| found.length() < b.length()) {
-                best = Some(found);
-            }
-        }
-    }
-    best.unwrap_or(Vector3::ZERO)
+/// The shortest move of the curve `b` that makes it touch `a`.
+fn touching_shift(a: &CurveGeometry, b: &CurveGeometry) -> Option<Vector3> {
+    let (one, two) = (Carrier::of(a)?, Carrier::of(b)?);
+    near_touches(&one, &two)
+        .into_iter()
+        .filter_map(|places| {
+            // Across the gap the two places meet with the directions they have.
+            let [gap, turn] = error_at(&one, &two, places)?;
+            let moved = transform_curve(b, &Matrix4::from_translation(gap)).ok()?;
+            (turn.length() <= CONTACT_TOL && !is_same(&one, &Carrier::of(&moved)?)).then_some(gap)
+        })
+        .min_by(|a, b| a.length().total_cmp(&b.length()))
 }
 
 /// Whether two curves touch along one direction: in the end they share when they share one,
@@ -579,47 +566,7 @@ impl Sketch {
             };
             return self.plan_reshape(plan, id, bent.ok_or(unsupported())?);
         }
-        let shift = match (a, b) {
-            (CurveGeometry::Line(l), g) => {
-                let round = Round::of(g).ok_or(unsupported())?;
-                let side = across(l, round.centre);
-                side.0 * (round.extent(side.0) - side.1)
-            }
-            (g, CurveGeometry::Line(l)) => {
-                let round = Round::of(g).ok_or(unsupported())?;
-                let side = across(l, round.centre);
-                // The line moves the other way than its circle would.
-                side.0 * (side.1 - round.extent(side.0))
-            }
-            (g, h) if radius_of(g).is_none() || radius_of(h).is_none() => touching_shift(
-                &Round::of(g).ok_or(unsupported())?,
-                &Round::of(h).ok_or(unsupported())?,
-            ),
-            (g, h) => {
-                let (ra, rb) = (
-                    radius_of(g).ok_or(unsupported())?,
-                    radius_of(h).ok_or(unsupported())?,
-                );
-                let (ca, cb) = (
-                    centre_of(g).ok_or(unsupported())?,
-                    centre_of(h).ok_or(unsupported())?,
-                );
-                let v = cb - ca;
-                let d = v.length();
-                let u = if d > JOINT_TOL {
-                    v * (1.0 / d)
-                } else {
-                    Vector3::X
-                };
-                let (outside, inside) = (ra + rb, (ra - rb).abs());
-                let wanted = if (d - inside).abs() < (d - outside).abs() {
-                    inside
-                } else {
-                    outside
-                };
-                u * (wanted - d)
-            }
-        };
+        let shift = touching_shift(a, b).ok_or(unsupported())?;
         let moved = transform_curve(b, &Matrix4::from_translation(shift))?;
         self.plan_reshape(plan, id, moved)
     }
@@ -938,19 +885,6 @@ impl Sketch {
             changed = true;
         }
         Ok(changed)
-    }
-}
-
-/// The direction from a line to a point off it, and the distance.
-fn across(l: &SketchLine, p: Point3) -> (Vector3, f64) {
-    let d = l.direction().normalized();
-    let v = p - l.start();
-    let n = v - d * v.dot(d);
-    let gap = n.length();
-    if gap > 1e-9 {
-        (n * (1.0 / gap), gap)
-    } else {
-        (Vector3::Z.cross(d).normalized(), 0.0)
     }
 }
 
