@@ -48,9 +48,12 @@ const FOLD_FACETS: FaceSettings = FaceSettings {
     max_edge_length: 0.0,
     grid_aspect_ratio: 0.0,
 };
-/// How far (cm) the exact outline may lie from the boundary of the region its samples and
-/// facets make: only a piece this near it is worth asking the exact faces about.
-const NEAR_BOUNDARY: f64 = 5e-3;
+/// How far (cm) inside the region known to be covered a point has to lie to be taken for
+/// hidden: many times what rounding to the region's grid moves the corner two straight edges
+/// make, but for edges [`SLIGHT`]ly apart.
+const CLEAR: f64 = 1e-4;
+/// The sine of the angle below which two straight edges are all but parallel.
+const SLIGHT: f64 = 0.01;
 
 /// The plane a shape is drawn in: an origin and two in-plane axes.
 #[derive(Clone, Copy, Debug)]
@@ -259,6 +262,22 @@ impl Piece {
     }
 }
 
+/// How far (cm) a curve that turns evenly leaves chord `k` of its samples, by how much the
+/// samples turn at the chord's ends.
+fn height_by_turn(p: &[(f64, f64)], k: usize) -> f64 {
+    let chord = |k: usize| (p[k + 1].0 - p[k].0, p[k + 1].1 - p[k].1);
+    let turn = |k: usize| {
+        let (a, b) = (chord(k), chord(k + 1));
+        (a.0 * b.1 - a.1 * b.0).atan2(a.0 * b.0 + a.1 * b.1).abs()
+    };
+    let most = [k.checked_sub(1), (k + 2 < p.len()).then_some(k)]
+        .into_iter()
+        .flatten()
+        .map(turn)
+        .fold(0.0, f64::max);
+    0.5 * chord(k).0.hypot(chord(k).1) * (0.25 * most).tan()
+}
+
 impl Piece {
     /// The area a closed piece goes round.
     fn within(&self) -> f64 {
@@ -278,7 +297,7 @@ impl Piece {
     /// Whether a point lies on the piece: on its chords, or on its arc within its sweep.
     fn holds(&self, q: (f64, f64)) -> bool {
         match self {
-            Piece::Polyline(p) | Piece::Spline(p) => p.windows(2).any(|w| {
+            Piece::Polyline(p) | Piece::Spline(p) => p.windows(2).enumerate().any(|(k, w)| {
                 let (a, b) = (w[0], w[1]);
                 let (dx, dy) = (b.0 - a.0, b.1 - a.1);
                 let len2 = dx * dx + dy * dy;
@@ -287,7 +306,7 @@ impl Piece {
                 } else {
                     (((q.0 - a.0) * dx + (q.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
                 };
-                (q.0 - a.0 - t * dx).hypot(q.1 - a.1 - t * dy) <= self.reach()
+                (q.0 - a.0 - t * dx).hypot(q.1 - a.1 - t * dy) <= self.reach(k)
             }),
             Piece::Arc {
                 start,
@@ -333,12 +352,53 @@ impl Piece {
         }
     }
 
-    /// How far (cm) from its samples a point may lie and still be on the piece: a curve
-    /// sampled within a tolerance passes that far from its chords.
-    fn reach(&self) -> f64 {
+    /// How far (cm) from its chord `k` a point may lie and still be on the piece. A sampled
+    /// curve passes as far from it as it was sampled to or, where that took more samples
+    /// than it may have, as it turns from chord to chord.
+    fn reach(&self, k: usize) -> f64 {
         match self {
-            Piece::Spline(_) => 1.5 * ELLIPSE_TOLERANCE,
+            Piece::Spline(p) => 1.5 * ELLIPSE_TOLERANCE.max(height_by_turn(p, k)),
             Piece::Polyline(_) | Piece::Arc { .. } => SAME,
+        }
+    }
+
+    /// No less than the distance (cm) each chord of its samples leaves the piece's exact
+    /// curve, whatever the size of the piece.
+    fn chord_heights(&self) -> Vec<f64> {
+        let p = self.samples();
+        let chords = 0..p.len() - 1;
+        match self {
+            Piece::Arc { radius, .. } => chords
+                .map(|k| {
+                    let half = 0.5 * (p[k + 1].0 - p[k].0).hypot(p[k + 1].1 - p[k].1);
+                    let left = ((radius - half) * (radius + half)).max(0.0).sqrt();
+                    half * half / (radius + left)
+                })
+                .collect(),
+            // Fewer samples than it may have: it was sampled to the tolerance.
+            Piece::Spline(_) if p.len() <= ELLIPSE_MOST_RUNS as usize => {
+                vec![1.5 * ELLIPSE_TOLERANCE; p.len() - 1]
+            }
+            Piece::Spline(_) => chords.map(|k| self.reach(k)).collect(),
+            Piece::Polyline(_) => {
+                let far = (0..p.len())
+                    .max_by(|&i, &j| {
+                        let off = |i: usize| (p[i].0 - p[0].0).hypot(p[i].1 - p[0].1);
+                        off(i).total_cmp(&off(j))
+                    })
+                    .map_or(p[0], |i| p[i]);
+                let (dx, dy) = (far.0 - p[0].0, far.1 - p[0].1);
+                let l = dx.hypot(dy);
+                let straight = p
+                    .iter()
+                    .all(|q| ((q.0 - p[0].0) * dy - (q.1 - p[0].1) * dx).abs() <= 0.1 * SAME * l);
+                if straight {
+                    vec![0.0; p.len() - 1]
+                } else {
+                    // A corner may lie between two samples, half the turn at either.
+                    chords.map(|k| 3.0 * height_by_turn(p, k)).collect()
+                }
+            }
         }
     }
 
@@ -434,7 +494,7 @@ impl Piece {
                                 let end = k + 1 == last && near(c, p[last]) && t > 0.5;
                                 let inside =
                                     closed || (k > 0 || t > 0.0) && (k + 1 < last || t < 1.0);
-                                d <= self.reach() && inside && !start && !end
+                                d <= self.reach(k) && inside && !start && !end
                             })
                             .map(move |(k, t, _)| (k, t, c))
                     })
@@ -784,10 +844,13 @@ fn ellipse_samples(
 
 /// A face's projected region: its loops' projections combined even-odd. Each edge is taken
 /// at the points its cut profile is made of, so a profile edge lies on the region's boundary.
-fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<Paths> {
+/// With it the part of the region the exact face is sure to cover: what its curved edges may
+/// take from it between two samples is left out.
+fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<(Paths, Paths)> {
     let topo = body.topology();
     let f = body.face(face)?;
     let mut loops: Paths = Vec::new();
+    let mut strips: Paths = Vec::new();
     for &lp in &f.loops {
         let mut ring: Path = Vec::new();
         for &co in topo.loop_coedges(lp) {
@@ -798,7 +861,13 @@ fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<Path
             };
             let r = edge.range.unwrap_or_else(|| curve.parameter_range());
             let mut pts = match project_edge(frame, curve, r.start, r.end) {
-                Some(piece) => piece.samples().to_vec(),
+                Some(piece) => {
+                    let heights = piece.chord_heights();
+                    if heights.iter().any(|&h| h > 0.0) {
+                        strips.extend(strips_along(piece.samples(), &heights));
+                    }
+                    piece.samples().to_vec()
+                }
                 // an edge seen end on is a point
                 None => vec![frame.project(curve.evaluate(r.start, 0).ok()?.point)],
             };
@@ -816,15 +885,85 @@ fn face_region(frame: &ShapeFrame, body: &BRepBody, face: FaceId) -> Option<Path
             loops.push(ring);
         }
     }
-    let mut clip = Clipper::new(0);
-    clip.add_paths(&loops, PolyType::Subject, true).ok()?;
-    clip.execute(
-        ClipType::Union,
-        PolyFillType::EvenOdd,
-        PolyFillType::EvenOdd,
-    )
-    .ok()
-    .flatten()
+    let less = |strips: &Paths| {
+        let mut clip = Clipper::new(0);
+        clip.add_paths(&loops, PolyType::Subject, true).ok()?;
+        if !strips.is_empty() {
+            clip.add_paths(strips, PolyType::Clip, true).ok()?;
+        }
+        clip.execute(
+            ClipType::Difference,
+            PolyFillType::EvenOdd,
+            PolyFillType::NonZero,
+        )
+        .ok()
+        .flatten()
+    };
+    let whole = less(&Paths::new())?;
+    let sure = if strips.is_empty() {
+        whole.clone()
+    } else {
+        less(&strips).unwrap_or_default()
+    };
+    Some((whole, sure))
+}
+
+/// Strips that cover all points no farther from a chord of `p` than its height and a little
+/// more, one for every stretch without a sharp turn.
+fn strips_along(p: &[(f64, f64)], heights: &[f64]) -> Paths {
+    let ahead: Vec<(f64, f64, f64)> = p
+        .windows(2)
+        .zip(heights)
+        .filter_map(|(w, h)| {
+            let (dx, dy) = (w[1].0 - w[0].0, w[1].1 - w[0].1);
+            let l = dx.hypot(dy);
+            (l > 0.0).then(|| (dx / l, dy / l, h + 2.0 * SAME))
+        })
+        .collect();
+    let at: Vec<(f64, f64)> = p
+        .iter()
+        .enumerate()
+        .filter(|&(k, q)| k == 0 || *q != p[k - 1])
+        .map(|(_, q)| *q)
+        .collect();
+    let point =
+        |x: f64, y: f64| IntPoint::new((x * SCALE).round() as i64, (y * SCALE).round() as i64);
+    let mut out = Paths::new();
+    let mut from = 0;
+    for k in 0..ahead.len() {
+        // The cosine of the turn at the chord's end.
+        let on = ahead
+            .get(k + 1)
+            .is_some_and(|b| ahead[k].0 * b.0 + ahead[k].1 * b.1 > 0.5);
+        if on {
+            continue;
+        }
+        let (mut left, mut right) = (Vec::new(), Vec::new());
+        for i in from..=k + 1 {
+            let (a, b) = (ahead[i.max(from + 1) - 1], ahead[i.min(k)]);
+            let wide = a.2.max(b.2);
+            let (tx, ty) = (a.0 + b.0, a.1 + b.1);
+            let l = tx.hypot(ty);
+            let (tx, ty) = (tx / l, ty / l);
+            // Out to where the sides along the two chords meet, and on past both ends.
+            let side = wide / (tx * a.0 + ty * a.1);
+            let past = if i == from {
+                -wide
+            } else if i == k + 1 {
+                wide
+            } else {
+                0.0
+            };
+            let (x, y) = (at[i].0 + past * tx, at[i].1 + past * ty);
+            left.push(point(x - side * ty, y + side * tx));
+            right.push(point(x + side * ty, y - side * tx));
+        }
+        left.reverse();
+        right.extend(left);
+        out.push(right);
+        from = k + 1;
+    }
+    out
 }
 
 /// The shadows of a face's triangles, each turned anticlockwise; those seen edge on are left
@@ -1006,10 +1145,15 @@ struct Track<'a> {
     places: Vec<(f64, (f64, f64))>,
     /// The box of each run of [`RUN`] steps, the curve's bulge past them included.
     runs: Vec<Box2>,
+    /// How far (cm) the curve may lie from the one it stands for: a spline surface's
+    /// silhouette is followed by straight steps.
+    slack: f64,
 }
 
 /// Steps of a track boxed together.
 const RUN: usize = 32;
+/// Places a silhouette is checked at for how far it lies from the fold it follows.
+const FOLD_CHECKS: usize = 64;
 
 impl<'a> Track<'a> {
     fn new(
@@ -1051,6 +1195,7 @@ impl<'a> Track<'a> {
             fold,
             places,
             runs: Vec::new(),
+            slack: 10.0 * SAME,
         };
         let steps = track.places.len() - 1;
         track.runs = (0..steps.div_ceil(RUN))
@@ -1062,7 +1207,29 @@ impl<'a> Track<'a> {
                     .unwrap_or((0.0, 0.0, 0.0, 0.0))
             })
             .collect();
+        if let Some(surface @ Surface::Nurbs(_)) = fold {
+            let reach = track.fold_reach();
+            let off = (0..FOLD_CHECKS).filter_map(|k| {
+                // Nowhere in step with the silhouette's own steps.
+                let t = (k as f64 + 0.5 * (k as f64 * 0.618).fract()) / FOLD_CHECKS as f64;
+                let p = track.curve.evaluate(lo + (hi - lo) * t, 0).ok()?.point;
+                Some(p.distance_to(onto_fold(surface, frame.normal, p, reach)?))
+            });
+            track.slack = off.fold(track.slack, |most, d| most.max(2.0 * d));
+        }
         Some(track)
+    }
+
+    /// The farthest (cm) a silhouette's own curve may lie from the samples it is followed
+    /// through: less than one of its steps.
+    fn fold_reach(&self) -> f64 {
+        let b = self
+            .runs
+            .iter()
+            .copied()
+            .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
+            .unwrap_or((0.0, 0.0, 0.0, 0.0));
+        (b.2 - b.0).hypot(b.3 - b.1) / 32.0
     }
 
     /// The box of the curve over step `k`: the chord's, wider by more than a curve that
@@ -1091,20 +1258,14 @@ impl<'a> Track<'a> {
         ))
     }
 
-    /// How far (cm) the curve may lie from the one it stands for: a spline surface's
-    /// silhouette is followed by straight steps.
-    fn slack(&self) -> f64 {
-        if matches!(self.fold, Some(Surface::Nurbs(_))) {
-            1.5 * ELLIPSE_TOLERANCE
-        } else {
-            10.0 * SAME
-        }
-    }
-
     /// Whether the curve passes through a point.
     fn passes(&self, frame: &ShapeFrame, q: (f64, f64)) -> bool {
+        let here = (q.0, q.1, q.0, q.1);
+        if self.runs.iter().all(|r| apart(*r, here, 2.0 * self.slack)) {
+            return false;
+        }
         self.nearest(frame, q)
-            .is_some_and(|(p, _)| (p.0 - q.0).hypot(p.1 - q.1) <= self.slack())
+            .is_some_and(|(p, _)| (p.0 - q.0).hypot(p.1 - q.1) <= self.slack)
     }
 
     /// A circle's or ellipse's projection `c + u cos t + v sin t`.
@@ -1335,7 +1496,7 @@ impl<'a> Track<'a> {
         (l > 0.0).then_some(())?;
         let mut point = self.curve.evaluate(t, 0).ok()?.point;
         if let Some(surface) = self.fold {
-            point = onto_fold(surface, frame.normal, point).unwrap_or(point);
+            point = onto_fold(surface, frame.normal, point, self.fold_reach()).unwrap_or(point);
         }
         Some((frame.project(point), (-(r.1 - p.1) / l, (r.0 - p.0) / l)))
     }
@@ -1364,8 +1525,9 @@ fn same_course(frame: &ShapeFrame, a: &(Piece, Track<'_>), b: &(Piece, Track<'_>
 }
 
 /// The point of a surface near `p` where its normal is at right angles to the view: a
-/// silhouette followed through samples only comes near it.
-fn onto_fold(surface: &Surface, view: Vector3, p: Point3) -> Option<Point3> {
+/// silhouette followed through samples only comes near it. `None` when it is farther than
+/// `reach`.
+fn onto_fold(surface: &Surface, view: Vector3, p: Point3, reach: f64) -> Option<Point3> {
     let mut uv = match surface {
         Surface::Nurbs(s) => s.closest_parameters(p),
         s => s.parameter_at_point(p).ok()?,
@@ -1391,24 +1553,23 @@ fn onto_fold(surface: &Surface, view: Vector3, p: Point3) -> Option<Point3> {
         }
     }
     let q = surface.point_at(uv).ok()?;
-    (q.distance_to(p) < 0.1).then_some(q)
+    (q.distance_to(p) < reach).then_some(q)
 }
 
-/// The boundary of a region, its edges sorted into the squares of a grid for telling which
-/// points lie within [`NEAR_BOUNDARY`] of it.
-struct Rim {
-    /// Grid units: the low corner of the grid and the side of a square.
-    low: (f64, f64),
-    side: f64,
-    /// Squares along each axis.
-    squares: usize,
-    /// The edges that come within the distance of each square.
-    edges: Vec<Vec<[f64; 4]>>,
+/// The part of the plane the body is sure to cover, its boundary's edges sorted into rows, for
+/// telling what is hidden.
+struct Cover {
+    /// Grid units: the low side of the rows and the height of one.
+    low: f64,
+    height: f64,
+    edges: Vec<[f64; 4]>,
+    /// The edges that reach into each row.
+    rows: Vec<Vec<u32>>,
 }
 
-impl Rim {
+impl Cover {
     fn new(region: &Paths) -> Self {
-        let all: Vec<[f64; 4]> = region
+        let edges: Vec<[f64; 4]> = region
             .iter()
             .flat_map(|ring| {
                 (0..ring.len()).map(|k| {
@@ -1417,60 +1578,95 @@ impl Rim {
                 })
             })
             .collect();
-        let near = NEAR_BOUNDARY * SCALE;
-        let mut span = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
-        for e in &all {
-            span = (
-                span.0.min(e[0] - near),
-                span.1.min(e[1] - near),
-                span.2.max(e[0] + near),
-                span.3.max(e[1] + near),
-            );
-        }
-        let squares = ((all.len() as f64).sqrt().ceil() as usize).clamp(1, 512);
-        let mut rim = Self {
-            low: (span.0, span.1),
-            side: (span.2 - span.0).max(span.3 - span.1).max(near) / squares as f64,
-            squares,
-            edges: vec![Vec::new(); squares * squares],
+        let (low, high) = edges.iter().fold((f64::MAX, f64::MIN), |(low, high), e| {
+            (low.min(e[1]).min(e[3]), high.max(e[1]).max(e[3]))
+        });
+        let rows = ((edges.len() as f64).sqrt().ceil() as usize).clamp(1, 1024);
+        let mut cover = Self {
+            low,
+            height: ((high - low) / rows as f64).max(1.0),
+            edges,
+            rows: vec![Vec::new(); rows],
         };
-        for e in all {
-            // A hair more than the distance, for rounding at the squares' sides.
-            let reach = 1.001 * near;
-            let (x0, y0) = rim.square(e[0].min(e[2]) - reach, e[1].min(e[3]) - reach);
-            let (x1, y1) = rim.square(e[0].max(e[2]) + reach, e[1].max(e[3]) + reach);
-            for y in y0..=y1 {
-                for x in x0..=x1 {
-                    rim.edges[y * squares + x].push(e);
-                }
+        for (k, e) in cover.edges.iter().enumerate() {
+            for row in cover.row(e[1].min(e[3]))..=cover.row(e[1].max(e[3])) {
+                cover.rows[row].push(k as u32);
             }
         }
-        rim
+        cover
     }
 
-    /// The square a point (grid units) is in, the nearest one for a point outside the grid.
-    fn square(&self, x: f64, y: f64) -> (usize, usize) {
-        let of =
-            |v: f64, low: f64| (((v - low) / self.side).max(0.0) as usize).min(self.squares - 1);
-        (of(x, self.low.0), of(y, self.low.1))
+    /// The row a height (grid units) is in, the nearest one for a height outside them all.
+    fn row(&self, y: f64) -> usize {
+        (((y - self.low) / self.height).max(0.0) as usize).min(self.rows.len() - 1)
     }
 
-    /// Whether a point (cm) lies within [`NEAR_BOUNDARY`] of the boundary.
-    fn is_near(&self, p: (f64, f64)) -> bool {
-        let (px, py) = (p.0 * SCALE, p.1 * SCALE);
-        let (x, y) = self.square(px, py);
-        self.edges[y * self.squares + x]
-            .iter()
-            .any(|&[ax, ay, bx, by]| {
-                let (dx, dy) = (bx - ax, by - ay);
-                let len2 = dx * dx + dy * dy;
-                let t = if len2 == 0.0 {
-                    0.0
-                } else {
-                    (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
-                };
-                (px - ax - t * dx).hypot(py - ay - t * dy) / SCALE <= NEAR_BOUNDARY
+    fn in_row(&self, row: usize) -> impl Iterator<Item = &[f64; 4]> {
+        self.rows[row].iter().map(|&k| &self.edges[k as usize])
+    }
+
+    /// Whether all points (cm) within `clear` of the line from `a` to `b` are covered.
+    fn hides(&self, a: (f64, f64), b: (f64, f64), clear: f64) -> bool {
+        let clear = clear * SCALE;
+        let units = |p: (f64, f64)| (p.0 * SCALE, p.1 * SCALE);
+        let (a, b) = (units(a), units(b));
+        let row = self.row(a.1);
+        let over = |e: &&[f64; 4]| {
+            (e[1] > a.1) != (e[3] > a.1)
+                && e[0] + (a.1 - e[1]) / (e[3] - e[1]) * (e[2] - e[0]) > a.0
+        };
+        if self.in_row(row).filter(over).count() % 2 == 0 {
+            return false;
+        }
+        let here = box_of(&[a, b]);
+        let off = |p: (f64, f64), a: (f64, f64), b: (f64, f64)| {
+            let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+            let len2 = dx * dx + dy * dy;
+            let t = if len2 == 0.0 {
+                0.0
+            } else {
+                (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+            };
+            (p.0 - a.0 - t * dx).hypot(p.1 - a.1 - t * dy)
+        };
+        !(self.row(here.1 - clear)..=self.row(here.3 + clear)).any(|row| {
+            self.in_row(row).any(|e| {
+                let (c, d) = ((e[0], e[1]), (e[2], e[3]));
+                !apart(here, box_of(&[c, d]), clear)
+                    && (off(a, c, d) <= clear
+                        || off(b, c, d) <= clear
+                        || off(c, a, b) <= clear
+                        || off(d, a, b) <= clear
+                        || chord_chord(a, b, c, d).is_some())
             })
+        })
+    }
+
+    /// Whether no part of a piece can be on the outline.
+    fn hides_piece(&self, piece: &Piece) -> bool {
+        piece
+            .samples()
+            .windows(2)
+            .zip(piece.chord_heights())
+            .all(|(w, h)| self.hides(w[0], w[1], h + CLEAR))
+    }
+
+    /// Whether both sides of a place where two pieces cross are hidden.
+    fn hides_crossing(&self, a: &Piece, b: &Piece, c: (f64, f64)) -> bool {
+        if let (Piece::Polyline(p), Piece::Polyline(q)) = (a, b) {
+            // Rounding can move the corner of two such edges any distance along them.
+            let way = |p: &[(f64, f64)]| {
+                p.windows(2)
+                    .map(|w| (w[1].0 - w[0].0, w[1].1 - w[0].1))
+                    .max_by(|a, b| a.0.hypot(a.1).total_cmp(&b.0.hypot(b.1)))
+                    .unwrap_or((0.0, 0.0))
+            };
+            let (u, v) = (way(p), way(q));
+            if (u.0 * v.1 - u.1 * v.0).abs() <= SLIGHT * u.0.hypot(u.1) * v.0.hypot(v.1) {
+                return false;
+            }
+        }
+        self.hides(c, c, CLEAR)
     }
 }
 
@@ -1501,10 +1697,8 @@ fn outer_ring(region: &Paths) -> Vec<(f64, f64)> {
 }
 
 /// The closed rings the outline's pieces make end to end, all turned one way; `None` when
-/// one of them does not close.
-fn rings(pieces: &[Piece]) -> Option<Paths> {
-    // Two sampled curves cross within their sampling tolerance of the exact place.
-    const JOIN: f64 = 4.0 * ELLIPSE_TOLERANCE;
+/// one of them does not close. Ends no farther than `join` (cm) from one another meet.
+fn rings(pieces: &[Piece], join: f64) -> Option<Paths> {
     let gap = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1);
     let mut left: Vec<Vec<(f64, f64)>> = pieces.iter().map(|p| p.samples().to_vec()).collect();
     let mut out = Paths::new();
@@ -1520,7 +1714,7 @@ fn rings(pieces: &[Piece]) -> Option<Paths> {
                 })
                 .min_by(|a, b| a.2.total_cmp(&b.2));
             match next {
-                Some((k, back, d)) if d <= JOIN && (ring.len() < 3 || d < closed) => {
+                Some((k, back, d)) if d <= join && (ring.len() < 3 || d < closed) => {
                     let mut p = left.swap_remove(k);
                     if back {
                         p.reverse();
@@ -1528,7 +1722,7 @@ fn rings(pieces: &[Piece]) -> Option<Paths> {
                     ring.extend(p.into_iter().skip(1));
                 }
                 _ => {
-                    if closed > JOIN || ring.len() < 3 {
+                    if closed > join || ring.len() < 3 {
                         return None;
                     }
                     let mut path: Path = ring
@@ -1558,7 +1752,7 @@ fn rings(pieces: &[Piece]) -> Option<Paths> {
 fn on_outline(
     frame: &ShapeFrame,
     shadow: Option<&Shadow>,
-    rim: &Rim,
+    cover: &Cover,
     part: &Piece,
     track: &Track<'_>,
     others: &[&Track<'_>],
@@ -1583,17 +1777,21 @@ fn on_outline(
                     let toward = (across.0 * out, across.1 * out);
                     a != b && !others.iter().any(|o| o.beside(frame, q, toward))
                 }
-                // The exact faces do not tell: the sampled region does.
-                _ => rim.is_near(q),
+                // The exact faces do not tell: the region known to be covered does.
+                _ => !cover.hides(q, q, CLEAR),
             }
         })
         .count();
     2 * on > probes.len()
 }
 
-/// Whether a point lies on a candidate: on its samples, and for a sampled curve on the curve.
+/// Whether a point lies on a candidate: on a sampled one's exact curve.
 fn on_course(frame: &ShapeFrame, c: &(Piece, Track<'_>), q: (f64, f64)) -> bool {
-    c.0.holds(q) && (!matches!(c.0, Piece::Spline(_)) || c.1.passes(frame, q))
+    if matches!(c.0, Piece::Spline(_)) {
+        c.1.passes(frame, q)
+    } else {
+        c.0.holds(q)
+    }
 }
 
 /// The ends of all candidates, sorted into small squares for finding those beside a point.
@@ -1633,16 +1831,16 @@ impl Ends {
 
 /// Where each candidate is crossed by the others. A crossing is found once for both, so that
 /// each is cut at the very point the other is; one beside an end that lies on both is that
-/// end. Two candidates not in `seen` are both hidden and are not crossed; a crossing `matters`
-/// is false of is left out for both.
+/// end. Two candidates not in `seen` are both hidden and are not crossed; a crossing that is
+/// `hidden` is left out for both.
 fn shared_crossings(
     frame: &ShapeFrame,
     all: &[(Piece, Track<'_>)],
     seen: &[bool],
-    matters: impl Fn((f64, f64)) -> bool,
+    hidden: impl Fn(&Piece, &Piece, (f64, f64)) -> bool,
 ) -> Vec<Vec<(f64, f64)>> {
     let sampled = |c: &(Piece, Track<'_>)| matches!(c.0, Piece::Spline(_));
-    let slack = all.iter().map(|c| c.1.slack()).fold(ALONG, f64::max);
+    let slack = all.iter().map(|c| c.1.slack).fold(ALONG, f64::max);
     let ends = Ends::new(all.iter().flat_map(|(p, _)| p.ends()), slack);
     let mut out = vec![Vec::new(); all.len()];
     for (i, a) in all.iter().enumerate() {
@@ -1651,13 +1849,14 @@ fn shared_crossings(
                 continue;
             }
             let (mut found, along) = if sampled(a) || sampled(b) {
-                let mut found = a.1.crossings(&b.1, frame);
-                found.retain(|&c| a.0.holds(c) && b.0.holds(c));
-                (found, ALONG.max(a.1.slack()).max(b.1.slack()))
+                (
+                    a.1.crossings(&b.1, frame),
+                    ALONG.max(a.1.slack).max(b.1.slack),
+                )
             } else {
                 (crossings(&a.0, &b.0), 2.0 * SAME)
             };
-            found.retain(|&c| matters(c));
+            found.retain(|&c| !hidden(&a.0, &b.0, c));
             for c in found {
                 let away = |e: &(f64, f64)| (e.0 - c.0).hypot(e.1 - c.1);
                 let end = ends
@@ -1723,12 +1922,15 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
         }
     }
     // The faces' projected loops: the whole covered region when no face folds over.
-    let regions: Paths = body
+    let (mut regions, mut sure) = (Paths::new(), Paths::new());
+    for (whole, part) in body
         .faces()
         .into_iter()
         .filter_map(|face| face_region(frame, body, face))
-        .flatten()
-        .collect();
+    {
+        regions.extend(whole);
+        sure.extend(part);
+    }
     let region = union_of(&regions).unwrap_or_default();
     if folded.is_empty() && region.iter().map(area).sum::<f64>() == 0.0 {
         return NestShape::default();
@@ -1766,19 +1968,21 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
         }
     }
     let candidates = own;
-    // With no face folded over, the outline runs along the sampled region's boundary: a piece
-    // that nowhere comes near it is hidden, and so are both sides of a crossing away from it.
-    let rim = Rim::new(&region);
-    let near = |q: (f64, f64)| !folded.is_empty() || rim.is_near(q);
+    // With no face folded over, what lies inside the region the faces are sure to cover is
+    // hidden: a piece with nothing outside it, and both sides of a crossing within it.
+    let cover = if sure == regions {
+        Cover::new(&region)
+    } else {
+        Cover::new(&union_of(&sure).unwrap_or_default())
+    };
+    let flat = folded.is_empty();
     let seen: Vec<bool> = candidates
         .iter()
-        .map(|(piece, _)| {
-            let probes = piece.probes();
-            let mut points = piece.samples().iter().chain(probes.iter().map(|p| &p.0));
-            points.any(|&q| near(q))
-        })
+        .map(|(piece, _)| !flat || !cover.hides_piece(piece))
         .collect();
-    let shared = shared_crossings(frame, &candidates, &seen, near);
+    let shared = shared_crossings(frame, &candidates, &seen, |a, b, c| {
+        flat && cover.hides_crossing(a, b, c)
+    });
     let shadow = body.shadow(frame.normal).ok();
     let mut kept: Vec<(Piece, usize)> = Vec::new();
     for (i, (piece, track)) in candidates.iter().enumerate() {
@@ -1811,7 +2015,7 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             .map(|part| {
                 // Too short to have two sides told apart: it goes with its neighbour.
                 (part.length() > 2.0 * SAME)
-                    .then(|| on_outline(frame, shadow.as_ref(), &rim, part, track, &tracks))
+                    .then(|| on_outline(frame, shadow.as_ref(), &cover, part, track, &tracks))
             })
             .collect();
         for k in 1..on.len() {
@@ -1872,7 +2076,9 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
         outer_ring(&region)
     } else {
         // The covered region reaches past the faces' loops: its boundary is what was kept.
-        let closed = rings(&kept)
+        // Two pieces end where they cross, each as near the place as its curve is known.
+        let join = 4.0 * candidates.iter().map(|c| c.1.slack).fold(ALONG, f64::max);
+        let closed = rings(&kept, join)
             .and_then(|r| union_of(&r))
             .filter(|r| r.iter().map(area).sum::<f64>() != 0.0);
         outer_ring(&closed.unwrap_or_else(|| {
@@ -2912,17 +3118,125 @@ mod tests {
         });
     }
 
-    /// Two equal ovals on a stem, the upper one moved off by `off` and its seam at the far end
-    /// of the long axis when `turned`, leave one outline of two stretches.
-    fn check_oval_rims((off, turned, splines): ((f64, f64), bool, bool)) {
+    /// A cylinder along z with the seam of its rims at an angle (degrees) from x.
+    fn rod_with_seam(x: f64, (z0, z1): (f64, f64), radius: f64, seam: f64) -> BRepBody {
+        let mut disc = rod(0.0, 0.0, z0, z1, radius);
+        let start = disc.topology().parts().vertices[0].point;
+        let turn = seam.to_radians() - start.y.atan2(start.x);
+        let mut place = Matrix4::rotation(turn, Vector3::Z, Point3::ORIGIN);
+        place.set_translation(Vector3::new(x, 0.0, 0.0));
+        TemporaryBRepManager::get()
+            .transform(Some(&mut disc), Some(place))
+            .expect("a move");
+        disc
+    }
+
+    /// Two equal circles whose crossings lie `half` degrees to either side of the line between
+    /// their centres, seams at the given angles: as flanges on a stem their outer arcs are
+    /// the outline, as holes through two plates on one another the lens they share is open.
+    fn check_equal_rims((radius, half, seams, holes): (f64, f64, (f64, f64), bool)) {
+        let apart = 2.0 * radius * half.to_radians().cos();
+        let middle = 0.5 * apart;
+        let (low, high) = ((0.0, 0.2), (0.8, 1.0));
+        let body = if holes {
+            let plate =
+                |z: f64| block(Point3::new(middle, 0.0, z), 6.0 * radius, 4.0 * radius, 0.5);
+            let mut plates = [plate(0.25), plate(0.75)];
+            cut(
+                &mut plates[0],
+                &rod_with_seam(0.0, (-1.0, 2.0), radius, seams.0),
+            );
+            cut(
+                &mut plates[1],
+                &rod_with_seam(apart, (-1.0, 2.0), radius, seams.1),
+            );
+            let [mut body, other] = plates;
+            join(&mut body, &other);
+            body
+        } else {
+            let mut body = rod_with_seam(0.0, low, radius, seams.0);
+            let stem = 0.5 * (radius - middle);
+            join(&mut body, &rod(middle, 0.0, low.1, high.0, stem));
+            join(&mut body, &rod_with_seam(apart, high, radius, seams.1));
+            body
+        };
+        let shape = shape_from_above(&body);
+        let what = format!("{radius} {half} {seams:?} {holes}: {:?}", shape.segments);
+        let (mut ends, mut lines) = (Vec::new(), 0);
+        for s in &shape.segments {
+            let (start, end, center, clockwise) = match s {
+                NestSegment::Arc {
+                    start,
+                    end,
+                    center,
+                    clockwise,
+                    ..
+                } => (start, end, center, clockwise),
+                _ => {
+                    lines += 1;
+                    continue;
+                }
+            };
+            let angle = |p: &(f64, f64)| (p.1 - center.1).atan2(p.0 - center.0);
+            let turn = (angle(end) - angle(start)) * if *clockwise { -1.0 } else { 1.0 };
+            let open = 2.0 * half.to_radians();
+            let expected = if holes { open } else { TAU - open };
+            assert!(
+                (turn.rem_euclid(TAU) - expected).abs() < 1e-5,
+                "{turn} {what}"
+            );
+            ends.extend([*start, *end]);
+        }
+        assert_eq!(
+            (ends.len(), lines),
+            (4, if holes { 4 } else { 0 }),
+            "{what}"
+        );
+        for e in &ends {
+            let near = |o: &&(f64, f64)| (o.0 - e.0).hypot(o.1 - e.1) < 1e-5;
+            assert_eq!(ends.iter().filter(near).count(), 2, "{what}");
+        }
+    }
+
+    #[test]
+    fn rims_of_any_size_are_cut_between_their_samples() {
+        // From 1 mm to 10 m across, crossing half way between two samples and elsewhere; the
+        // holes' last lens is thinner than what the samples of either leave of it.
+        let step = 360.0 / CURVE_SAMPLES as f64;
+        std::thread::scope(|scope| {
+            for radius in [0.05, 1.0, 200.0, 1000.0] {
+                for (half, seams) in [
+                    (32.5 * step, (0.0, 0.0)),
+                    (60.0, (0.3 * step, 77.0)),
+                    (0.4 * step, (0.0, 0.0)),
+                ] {
+                    for holes in [false, true] {
+                        // no stem fits between flanges that all but touch
+                        if holes || half > step {
+                            scope.spawn(move || check_equal_rims((radius, half, seams, holes)));
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    /// Two equal ovals, `size` times 20 by 12 mm, on a stem, the upper one moved off by `size`
+    /// times `off` and its seam at the far end of the long axis when `turned`, leave one
+    /// outline of two stretches.
+    fn check_oval_rims((size, off, turned, splines): (f64, (f64, f64), bool, bool)) {
         let m = TemporaryBRepManager::get();
         let oval = |x: f64, y: f64, z: f64, axis: Vector3| {
             let (bottom, top) = (Point3::new(x, y, z), Point3::new(x, y, z + 0.2));
-            m.create_elliptical_cylinder_or_cone(bottom, 1.0, 0.6, top, 1.0, axis)
+            m.create_elliptical_cylinder_or_cone(bottom, size, 0.6 * size, top, size, axis)
                 .expect("an oval")
         };
+        let off = (size * off.0, size * off.1);
         let mut body = oval(0.0, 0.0, 0.0, Vector3::X);
-        join(&mut body, &rod(off.0 / 2.0, off.1 / 2.0, 0.2, 0.8, 0.1));
+        join(
+            &mut body,
+            &rod(off.0 / 2.0, off.1 / 2.0, 0.2, 0.8, 0.1 * size),
+        );
         let axis = Vector3::X * if turned { -1.0 } else { 1.0 };
         join(&mut body, &oval(off.0, off.1, 0.8, axis));
         if splines {
@@ -2953,17 +3267,18 @@ mod tests {
                 .sum::<f64>();
             ends.extend([*start, *end]);
         }
-        let what = format!("{off:?} {turned} {splines}: {length} {ends:?}");
+        let what = format!("{size} {off:?} {turned} {splines}: {length} {ends:?}");
         assert_eq!(ends.len(), 4, "{what}");
         for e in &ends {
             let near = |o: &&(f64, f64)| (o.0 - e.0).hypot(o.1 - e.1) < 2e-5;
             assert_eq!(ends.iter().filter(near).count(), 2, "{what}");
         }
         // Once round one oval, and out to the other and back, with a notch where they cross.
-        let around = 51.054;
+        let around = 51.054 * size;
         let far = 22.0 * off.0.hypot(off.1);
+        let slack = 0.05 * size + 0.02;
         assert!(
-            length > around - 0.05 && length < around + far + 0.05,
+            length > around - slack && length < around + far + slack,
             "{what}"
         );
     }
@@ -2986,7 +3301,23 @@ mod tests {
         std::thread::scope(|scope| {
             for off in offs {
                 for (turned, splines) in [(false, false), (true, true)] {
-                    scope.spawn(move || check_oval_rims((off, turned, splines)));
+                    scope.spawn(move || check_oval_rims((1.0, off, turned, splines)));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn oval_rims_of_any_size_are_cut_where_they_cross() {
+        // from 1 mm to 10 m, where an ellipse is not sampled as closely as the tolerance asks
+        std::thread::scope(|scope| {
+            for size in [0.05, 200.0, 1000.0] {
+                for (off, splines) in [
+                    ((0.2, 0.13), false),
+                    ((0.31, -0.4), true),
+                    ((0.003, 0.002), false),
+                ] {
+                    scope.spawn(move || check_oval_rims((size, off, false, splines)));
                 }
             }
         });
@@ -3130,28 +3461,141 @@ mod tests {
     }
 
     #[test]
-    fn a_boundary_is_near_on_its_every_side() {
-        // a triangle with a long slanted side, and a point in every direction from it
+    fn what_lies_inside_is_hidden() {
+        // a triangle with a long slanted side and a square hole
         let scaled = |x: f64, y: f64| IntPoint::new((x * SCALE) as i64, (y * SCALE) as i64);
         let mut ring: Path = (0..100).map(|k| scaled(0.1 * f64::from(k), 0.0)).collect();
         ring.extend([scaled(10.0, 0.0), scaled(0.0, 7.0)]);
-        let rim = Rim::new(&vec![ring]);
+        let hole = [(1.0, 1.0), (1.0, 2.0), (2.0, 2.0), (2.0, 1.0)].map(|(x, y)| scaled(x, y));
+        let cover = Cover::new(&vec![ring, hole.to_vec()]);
         let long = 10.0_f64.hypot(7.0);
         let out = (7.0 / long, 10.0 / long);
-        for k in 0..=1000 {
+        for k in 1..1000 {
             let t = f64::from(k) / 1000.0;
-            for (by, near) in [
-                (0.0, true),
-                (0.0049, true),
-                (-0.0049, true),
-                (0.0051, false),
-                (3.0, false),
-            ] {
+            for by in [3.0, 0.011, 0.0, -0.009, -0.011] {
                 let q = (10.0 * t + out.0 * by, 7.0 * (1.0 - t) + out.1 * by);
-                assert_eq!(rim.is_near(q), near, "{t} {by}");
-                assert_eq!(rim.is_near((10.0 * t, -by.abs())), near, "{t} {by}");
+                let hidden = by < -0.01 && q.0 > 0.01 && q.1 > 0.01;
+                assert_eq!(cover.hides(q, q, 0.01), hidden, "{t} {by}");
             }
         }
+        for (a, b, hidden) in [
+            ((0.5, 0.5), (3.0, 0.5), true),
+            ((0.5, 1.5), (3.0, 1.5), false),
+            ((1.5, 1.5), (1.6, 1.5), false),
+            ((0.5, 2.5), (2.5, 2.5), true),
+            ((3.0, 3.0), (9.0, 3.0), false),
+            ((-5.0, 3.0), (-4.0, 3.0), false),
+        ] {
+            assert_eq!(cover.hides(a, b, 0.01), hidden, "{a:?} {b:?}");
+            assert_eq!(cover.hides(b, a, 0.01), hidden, "{b:?} {a:?}");
+        }
+    }
+
+    /// A spline face over a plan that leans out past its edges: for any `v` its `x` runs
+    /// along `u` from `shift(v)` out to `8/7 + shift(v)` and back to `1/2 + shift(v)`, at
+    /// `y = 4 v`; all `size` times over.
+    fn leaning_face(size: f64) -> BRepBody {
+        use cw_geom::NurbsSurfaceProperties as Flags;
+        let at = |x: f64, y: f64, z: f64| Point3::new(size * x, size * y, size * z);
+        let shift = [0.0, 1.5, -1.0, 0.3];
+        let (xs, zs) = ([0.0, 2.0, 0.5], [0.0, 0.5, 1.0]);
+        let point = |i: usize, j: usize| at(xs[i] + shift[j], 4.0 / 3.0 * j as f64, zs[i]);
+        let knots = |degree: usize| [vec![0.0; degree + 1], vec![1.0; degree + 1]].concat();
+        let net: Vec<Point3> = (0..3)
+            .flat_map(|i| (0..4).map(move |j| (i, j)))
+            .map(|(i, j)| point(i, j))
+            .collect();
+        let surface = cw_geom::NurbsSurface::create(
+            2,
+            3,
+            3,
+            4,
+            &net,
+            &knots(2),
+            &knots(3),
+            &[],
+            Flags::OPEN,
+            Flags::OPEN,
+        )
+        .expect("a spline");
+        let mut topo = Topology::new();
+        let body = topo.add_body();
+        let lump = topo.add_lump(body).expect("a body");
+        let shell = topo.add_shell(lump, false).expect("a lump");
+        let face = topo
+            .add_face(Surface::Nurbs(surface), shell)
+            .expect("a shell");
+        let id = topo.add_loop(face).expect("a face");
+        let corner = [(0, 0), (2, 0), (2, 3), (0, 3)].map(|(i, j)| topo.add_vertex(point(i, j)));
+        let sides: [Vec<Point3>; 4] = [
+            (0..3).map(|i| point(i, 0)).collect(),
+            (0..4).map(|j| point(2, j)).collect(),
+            (0..3).rev().map(|i| point(i, 3)).collect(),
+            (0..4).rev().map(|j| point(0, j)).collect(),
+        ];
+        for (k, side) in sides.into_iter().enumerate() {
+            let degree = side.len() - 1;
+            let curve =
+                cw_geom::NurbsCurve3::create_non_rational(&side, degree, &knots(degree), false)
+                    .expect("a side");
+            let edge = topo
+                .add_edge(Curve3D::Nurbs(curve), corner[k], corner[(k + 1) % 4])
+                .expect("its ends");
+            topo.add_coedge(edge, id, true).expect("an edge");
+        }
+        BRepBody::from_built_topology(topo)
+    }
+
+    /// The leaning face's outline at one size, and how well its silhouette knows itself.
+    fn check_leaning_face(size: f64) {
+        let body = leaning_face(size);
+        let frame = plan_view();
+        let shape = nest_shape(&body, &frame);
+        let mut ends = Vec::new();
+        for s in &shape.segments {
+            let NestSegment::Spline { start, end, .. } = s else {
+                panic!("{s:?}");
+            };
+            ends.extend([*start, *end]);
+        }
+        // one side, the silhouette, and each end in three, as it folds back over itself: the
+        // other side lies under the fold
+        assert_eq!(shape.segments.len(), 8, "{size}: {ends:?}");
+        for e in &ends {
+            let near = |o: &&(f64, f64)| (o.0 - e.0).hypot(o.1 - e.1) < 1e-3 * size;
+            assert!(ends.iter().filter(near).count() >= 2, "{size}: {ends:?}");
+        }
+        let face = body.faces()[0];
+        let wire = TemporaryBRepManager::get()
+            .create_silhouette_curves(&body, face, Vector3::Z, true)
+            .expect("a silhouette");
+        let shift = |v: f64| {
+            let w = 1.0 - v;
+            4.5 * v * w * w - 3.0 * v * v * w + 0.3 * v * v * v
+        };
+        for id in wire.edges() {
+            let edge = wire.topology().edge(id).expect("an edge");
+            let curve = edge.curve.as_ref().expect("a curve");
+            let r = edge.range.unwrap_or_else(|| curve.parameter_range());
+            let fold = body.face(face).map(|f| &f.surface);
+            let track = Track::new(&frame, curve, r.start, r.end, fold).expect("a track");
+            let off = track
+                .places
+                .iter()
+                .map(|(_, p)| (p.0 - size * (8.0 / 7.0 + shift(0.25 * p.1 / size))).abs())
+                .fold(0.0, f64::max);
+            assert!(track.slack >= off, "{size}: {} {off}", track.slack);
+            assert!(track.slack <= 5e-3 * size, "{size}: {}", track.slack);
+        }
+    }
+
+    #[test]
+    fn a_spline_face_is_cut_along_its_silhouette_at_any_size() {
+        std::thread::scope(|scope| {
+            for size in [0.05, 1.0, 10.0] {
+                scope.spawn(move || check_leaning_face(size));
+            }
+        });
     }
 
     #[test]
