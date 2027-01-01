@@ -548,8 +548,11 @@ pub fn parse(text: &[u8]) -> Result<(IgesFile, Vec<Vec<Param>>)> {
             'P' => {
                 let body: String = chars[..64].iter().collect();
                 let ptr: String = chars[64..72].iter().collect();
-                let ptr: usize = ptr.trim().parse().unwrap_or(0);
-                pd.push((ptr, body));
+                // A line that names no entity adds to none: the one it was for then lacks
+                // values, which is found out.
+                if let Ok(ptr) = ptr.trim().parse::<usize>() {
+                    pd.push((ptr, body));
+                }
             }
             _ => {}
         }
@@ -603,7 +606,12 @@ pub fn parse(text: &[u8]) -> Result<(IgesFile, Vec<Vec<Param>>)> {
         preprocessor: gs(5),
         receiver_id: gs(11),
         scale: gr(12, 1.0)?,
-        unit_flag: gn(13)?.as_ref().and_then(Param::int).unwrap_or(1),
+        unit_flag: match gn(13)? {
+            None => 1,
+            Some(v) => v
+                .int()
+                .ok_or_else(|| bad("the unit flag is not a whole number"))?,
+        },
         unit_name: gs(14),
         date: gs(17),
         resolution: gr(18, 0.0)?,
@@ -622,14 +630,20 @@ pub fn parse(text: &[u8]) -> Result<(IgesFile, Vec<Vec<Param>>)> {
         };
         let f = |l: &str, k: usize| -> String { l.chars().skip(8 * k).take(8).collect() };
         // A directory field that is there and is not a number leaves the entity unread.
-        let numeric = [(l1, 0), (l1, 6), (l2, 2), (l2, 4)].iter().all(|(l, k)| {
-            let t = f(l, *k);
-            t.trim().is_empty() || t.trim().parse::<i64>().is_ok()
-        });
-        let kind = if numeric { num(&f(l1, 0)) } else { UNREADABLE };
-        let pd_start = usize::try_from(num(&f(l1, 1))).unwrap_or(0);
+        let numeric = [(l1, 0), (l1, 4), (l1, 6), (l2, 2), (l2, 4)]
+            .iter()
+            .all(|(l, k)| {
+                let t = f(l, *k);
+                t.trim().is_empty() || t.trim().parse::<i64>().is_ok()
+            });
+        let status = f(l1, 8);
+        let coded = status.chars().all(|c| c.is_ascii_digit() || c == ' ');
+        let kind = if numeric && coded {
+            num(&f(l1, 0))
+        } else {
+            UNREADABLE
+        };
         let transform = num(&f(l1, 6));
-        let status: String = f(l1, 8);
         let sd = |k: usize| -> u8 {
             status
                 .get(2 * k..2 * k + 2)
@@ -647,7 +661,6 @@ pub fn parse(text: &[u8]) -> Result<(IgesFile, Vec<Vec<Param>>)> {
             .filter(|(p, _)| *p == de_no)
             .map(|(_, b)| b.as_str())
             .collect();
-        let _ = pd_start;
         let toks = tokens(&body, pdelim, rdelim)?;
         let params: Vec<Param> = toks.iter().skip(1).map(|t| value(t.as_ref())).collect();
         raw.push(params.clone());
@@ -661,7 +674,13 @@ pub fn parse(text: &[u8]) -> Result<(IgesFile, Vec<Vec<Param>>)> {
                 use_flag: sd(2),
                 hierarchy: sd(3),
             },
-            transform: (transform > 0).then(|| (usize::try_from(transform).unwrap_or(1) - 1) / 2),
+            // A pointer to no entity's first line leads outside the file.
+            transform: (transform != 0).then(|| {
+                usize::try_from(transform)
+                    .ok()
+                    .filter(|t| t % 2 == 1)
+                    .map_or(usize::MAX, |t| t / 2)
+            }),
             colour: match colour {
                 0 => Colour::Unset,
                 c if c < 0 => Colour::Entity((usize::try_from(-c).unwrap_or(1) - 1) / 2),
