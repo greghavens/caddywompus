@@ -128,26 +128,7 @@ impl FeatureGeometry {
     }
 }
 
-impl Op {
-    /// Whether it is a record without a single body, which was taken where there were none.
-    pub(crate) fn gives_nothing(&self) -> bool {
-        matches!(self, Self::BodiesGiven { bodies, .. } if bodies.iter().all(Option::is_none))
-    }
-}
-
 impl State {
-    /// Whether a transaction gives a feature bodies without a record of them.
-    pub(crate) fn lacks_bodies(ops: &[Op]) -> bool {
-        let given = |g: &FeatureGeometry| !g.body_slots().is_empty();
-        let named = |op: &&Op| match op {
-            Op::AttachGeometry(g) | Op::RedefineFeature { spec: Some(g), .. } => given(g),
-            Op::SetBoss { spec, .. } => given(spec),
-            _ => false,
-        };
-        let recorded = |op: &&Op| matches!(op, Op::BodiesGiven { .. }) && !op.gives_nothing();
-        ops.iter().filter(named).count() > ops.iter().filter(recorded).count()
-    }
-
     /// Whether an operation leaves the bodies that features were given before at their
     /// places, or is of a kind that has nothing to do with them.
     pub(crate) fn leaves_bodies(&self, op: &Op) -> bool {
@@ -175,8 +156,23 @@ impl State {
             | Op::RenameEntry(..)
             | Op::Attribute(_)
             | Op::SelectionSet(_) => true,
-            _ => self.given_bodies.is_empty(),
+            _ => false,
         }
+    }
+
+    /// The records of bodies still to be made, of features whose bodies are all there.
+    pub(crate) fn unrecorded_bodies(&mut self) -> Vec<Op> {
+        let mut ops = Vec::new();
+        for entry in self.ungiven.clone() {
+            if !self.names_bodies(entry) {
+                self.ungiven.remove(&entry);
+            } else if let Some(bodies) = self.bodies_by_place(entry)
+                && bodies.iter().all(Option::is_some)
+            {
+                ops.push(Op::BodiesGiven { entry, bodies });
+            }
+        }
+        ops
     }
 
     /// Whether a feature was given bodies.
@@ -848,23 +844,13 @@ mod tests {
         assert_eq!(volumes(&d), [4.0, 6.0]);
     }
 
-    /// The records of bodies in the history.
-    fn records(d: &Design) -> Vec<Op> {
-        (d.history().iter().flat_map(|t| &t.ops))
-            .filter(|op| matches!(op, Op::BodiesGiven { .. }))
-            .cloned()
-            .collect()
-    }
-
     /// The design without the record of bodies, as it was saved before it was kept.
     fn older(d: &Design) -> Design {
         let mut journal = d.history().to_vec();
         for t in &mut journal {
             t.ops.retain(|op| !matches!(op, Op::BodiesGiven { .. }));
         }
-        let mut old = Design::from_history(*d.seed(), journal).unwrap();
-        old.record_missing_bodies().unwrap();
-        old
+        Design::from_history(*d.seed(), journal).unwrap()
     }
 
     #[test]
@@ -888,7 +874,6 @@ mod tests {
         d.blend_solid_edges(&[group(1, made)], false, true).unwrap();
         let blended = volumes(&d)[1];
         let mut old = older(&d);
-        assert_eq!(old.history(), d.history());
         let key = |old: &Design, i: usize| old.timeline_item(i).unwrap().unwrap();
         let second = key(&old, 1);
         assert_eq!(old.deletion_dependents(&[second]).unwrap(), []);
@@ -1024,21 +1009,9 @@ mod tests {
         })
         .unwrap();
         d.move_to_end().unwrap();
-        let recorded = records(&d);
         assert!(d.delete_object(moved).unwrap());
         let mut old = older(&d);
         assert!(old.undo().unwrap());
-        assert_eq!(records(&old), recorded);
-        // A record that was taken without any bodies is made anew.
-        let mut journal = d.history().to_vec();
-        for op in journal.iter_mut().flat_map(|t| &mut t.ops) {
-            if let Op::BodiesGiven { bodies, .. } = op {
-                bodies.fill(None);
-            }
-        }
-        let mut empty = Design::from_history(*d.seed(), journal).unwrap();
-        empty.record_missing_bodies().unwrap();
-        assert_eq!(records(&empty), recorded);
         let key = |d: &Design, i: usize| d.timeline_item(i).unwrap().unwrap();
         let (first, second) = (key(&old, 0), key(&old, 1));
         old.set_entry_name(second, "Other").unwrap();
@@ -1084,5 +1057,48 @@ mod tests {
         assert_eq!(old.deletion_dependents(&[second]).unwrap(), []);
         assert!(old.undo().unwrap() && old.redo().unwrap());
         assert_eq!(volumes(&old), [4.0, 6.0, shelled]);
+    }
+
+    #[test]
+    fn undo_and_redo_in_an_older_history_give_what_was_saved() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        d.set_entry_suppressed(keys[0], true).unwrap();
+        d.add_shell(1, &[], "1 mm").unwrap();
+        d.set_entry_suppressed(keys[0], false).unwrap();
+        d.set_design_type(crate::DesignType::Direct).unwrap();
+        let mut old = older(&d);
+        // Saved with the shell on the body at its place, whichever it was made on.
+        let saved = volumes(&old);
+        assert!(saved[1] < 6.0);
+        let history = old.history().to_vec();
+        for steps in 1..=3 {
+            for _ in 0..steps {
+                assert!(old.undo().unwrap());
+            }
+            for _ in 0..steps {
+                assert!(old.redo().unwrap());
+            }
+            assert_eq!(volumes(&old), saved);
+        }
+        assert_eq!(old.history().len(), history.len());
+        // A feature keeps the body it is seen on from the first change.
+        assert!(old.undo().unwrap());
+        let first = old.timeline_item(0).unwrap().unwrap();
+        old.set_entry_suppressed(first, true).unwrap();
+        assert_eq!(volumes(&old), [saved[1], 8.0]);
+    }
+
+    #[test]
+    fn an_older_design_rolled_back_keeps_the_bodies_of_later_features() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        d.add_shell(1, &[], "1 mm").unwrap();
+        let shelled = volumes(&d)[1];
+        d.set_marker_position(2).unwrap();
+        let mut old = older(&d);
+        let first = old.timeline_item(0).unwrap().unwrap();
+        old.set_entry_suppressed(first, true).unwrap();
+        old.move_to_end().unwrap();
+        assert_eq!(volumes(&old), [shelled, 8.0]);
+        assert_eq!(old.timeline_count().unwrap(), keys.len() + 1);
     }
 }
