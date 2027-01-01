@@ -128,6 +128,13 @@ impl FeatureGeometry {
     }
 }
 
+impl Op {
+    /// Whether it is a record without a single body, which was taken where there were none.
+    pub(crate) fn gives_nothing(&self) -> bool {
+        matches!(self, Self::BodiesGiven { bodies, .. } if bodies.iter().all(Option::is_none))
+    }
+}
+
 impl State {
     /// Whether a transaction gives a feature bodies without a record of them.
     pub(crate) fn lacks_bodies(ops: &[Op]) -> bool {
@@ -137,7 +144,7 @@ impl State {
             Op::SetBoss { spec, .. } => given(spec),
             _ => false,
         };
-        let recorded = |op: &&Op| matches!(op, Op::BodiesGiven { .. });
+        let recorded = |op: &&Op| matches!(op, Op::BodiesGiven { .. }) && !op.gives_nothing();
         ops.iter().filter(named).count() > ops.iter().filter(recorded).count()
     }
 
@@ -1022,6 +1029,16 @@ mod tests {
         let mut old = older(&d);
         assert!(old.undo().unwrap());
         assert_eq!(records(&old), recorded);
+        // A record that was taken without any bodies is made anew.
+        let mut journal = d.history().to_vec();
+        for op in journal.iter_mut().flat_map(|t| &mut t.ops) {
+            if let Op::BodiesGiven { bodies, .. } = op {
+                bodies.fill(None);
+            }
+        }
+        let mut empty = Design::from_history(*d.seed(), journal).unwrap();
+        empty.record_missing_bodies().unwrap();
+        assert_eq!(records(&empty), recorded);
         let key = |d: &Design, i: usize| d.timeline_item(i).unwrap().unwrap();
         let (first, second) = (key(&old, 0), key(&old, 1));
         old.set_entry_name(second, "Other").unwrap();
