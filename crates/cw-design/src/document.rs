@@ -282,6 +282,7 @@ fn decode(meta: &[u8], journal: &[u8], state: &[u8]) -> DesignResult<Design> {
             "the design history does not reproduce the stored design",
         ));
     }
+    design.record_missing_bodies()?;
     Ok(design)
 }
 
