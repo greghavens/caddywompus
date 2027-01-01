@@ -29,7 +29,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use cw_c3d::Container;
-use cw_c3d::place::{Allowed, PlaceError, place};
+use cw_c3d::place::{Allowed, Consent, PlaceError, place};
 use cw_f3d::manifest::{DESIGN_SEGMENT_TYPE, FORMAT_CONSTANT_2707, segment_folder};
 use cw_f3d::meta::BUILD_VERSION_2707;
 use cw_f3d::{
@@ -601,7 +601,10 @@ impl Document {
             if self.design.notify_saving(false) {
                 return Err(DesignError::bad_call("the save was cancelled"));
             }
-            self.write(message)
+            let version = self.write(message)?;
+            self.design
+                .deliver(&[DesignEvent::DocumentSaved { version }]);
+            Ok(version)
         })
     }
 
@@ -640,72 +643,76 @@ impl Document {
             if self.design.notify_saving(true) {
                 return Err(DesignError::bad_call("the save was cancelled"));
             }
-            // The file gets its name when it is whole; until then, and when that fails, the
-            // document stays on its earlier file.
-            let before = (
-                self.container.take(),
-                self.path.replace(path.to_path_buf()),
-                self.saved_history.clone(),
-                self.saved_manufacturing.clone(),
-                self.saved_simulation.clone(),
-            );
             self.design.set_root_name_from(path);
-            let created = |e: &cw_c3d::Error| c3d_error("cannot create the file", e);
-            let saved = place(path, Allowed::Only(&[]), |p| {
-                self.container = Some(Container::create(p).map_err(|e| created(&e))?);
-                let version = self.write(message);
-                self.container = None;
-                version
-            });
-            let opened = match saved {
-                Ok((version, _)) => Container::open(path)
-                    .map(|c| (version, c))
-                    .map_err(|e| created(&e)),
-                Err(PlaceError::Write(e)) => Err(e),
-                Err(PlaceError::InTheWay(_)) => {
-                    Err(DesignError::bad_call("the file already exists"))
-                }
-                Err(e) => Err(DesignError::bad_call(format!(
-                    "cannot create the file: {e}"
-                ))),
-            };
-            match opened {
-                Ok((version, container)) => {
-                    self.container = Some(container);
-                    Ok(version)
-                }
-                Err(e) => {
-                    (
-                        self.container,
-                        self.path,
-                        self.saved_history,
-                        self.saved_manufacturing,
-                        self.saved_simulation,
-                    ) = before;
-                    Err(e)
-                }
-            }
+            let version = self.write_new(path, message)?;
+            self.design
+                .deliver(&[DesignEvent::DocumentSaved { version }]);
+            Ok(version)
         })
     }
 
+    /// Writes the design into a new file, which the document then uses. The file gets its
+    /// name when it is whole; until then, and when that fails, the document stays on its
+    /// earlier file. The notice that it is saved is the caller's to send.
+    fn write_new(&mut self, path: &Path, message: &str) -> DesignResult<usize> {
+        let before = (
+            self.container.take(),
+            self.path.replace(path.to_path_buf()),
+            self.saved_history.clone(),
+            self.saved_manufacturing.clone(),
+            self.saved_simulation.clone(),
+        );
+        let created = |e: &cw_c3d::Error| c3d_error("cannot create the file", e);
+        let saved = place(path, Allowed::Consent(&Consent::default()), |p| {
+            self.container = Some(Container::create(p).map_err(|e| created(&e))?);
+            let version = self.write(message);
+            self.container = None;
+            version
+        });
+        let opened = match saved {
+            Ok((version, _)) => Container::open(path)
+                .map(|c| (version, c))
+                .map_err(|e| created(&e)),
+            Err(PlaceError::Write(e)) => Err(e),
+            Err(PlaceError::InTheWay(_)) => Err(DesignError::bad_call("the file already exists")),
+            Err(e) => Err(DesignError::bad_call(format!(
+                "cannot create the file: {e}"
+            ))),
+        };
+        match opened {
+            Ok((version, container)) => {
+                self.container = Some(container);
+                Ok(version)
+            }
+            Err(e) => {
+                (
+                    self.container,
+                    self.path,
+                    self.saved_history,
+                    self.saved_manufacturing,
+                    self.saved_simulation,
+                ) = before;
+                Err(e)
+            }
+        }
+    }
+
+    /// Adds a version to the document's file; the notice that it is saved is the caller's.
     fn write(&mut self, message: &str) -> DesignResult<usize> {
         // New external components go to their own design files first: a new file in
         // the component's folder, or a new version of the file written before.
         for (file, design) in self.design.external_components()? {
-            let mut doc = if file.exists() {
-                let mut doc = Self::open(&file)?;
+            let (mut doc, version);
+            if file.exists() {
+                doc = Self::open(&file)?;
                 doc.design = design;
-                doc
+                version = doc.write(message)?;
             } else {
-                let mut doc = Self::new(design);
-                doc.container = Some(
-                    Container::create(&file)
-                        .map_err(|e| c3d_error("cannot create the file", &e))?,
-                );
-                doc.path = Some(file.clone());
-                doc
-            };
-            doc.write(message)?;
+                doc = Self::new(design);
+                version = doc.write_new(&file, message)?;
+            }
+            doc.design
+                .deliver(&[DesignEvent::DocumentSaved { version }]);
         }
         let payload = encode(&self.design)?;
         let c = self
@@ -732,8 +739,6 @@ impl Document {
         self.saved_simulation = self.simulation.clone();
         let version = c.versions().map_or(commit.ordinal, |v| v.len());
         self.saved_history = Some(self.design.history().to_vec());
-        self.design
-            .deliver(&[DesignEvent::DocumentSaved { version }]);
         Ok(version)
     }
 
@@ -986,6 +991,42 @@ fn import_document_bytes(bytes: &[u8]) -> DesignResult<ImportedProducts> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_saved_notice_follows_the_file() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+        let dir = std::env::temp_dir().join(format!("cw-saved-notice-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.c3d");
+        let saved = Rc::new(RefCell::new(Vec::new()));
+        let mut design = Design::new_parametric();
+        design.add_sketch(None).unwrap();
+        let mut doc = Document::new(design);
+        let (seen, file) = (Rc::clone(&saved), path.clone());
+        doc.design_mut().subscribe(move |e| {
+            if matches!(e, DesignEvent::DocumentSaved { .. }) {
+                let whole = |b: &Vec<u8>| cw_c3d::FileView::parse(b).is_ok();
+                seen.borrow_mut()
+                    .push(std::fs::read(&file).is_ok_and(|b| whole(&b)));
+            }
+        });
+        // Another writer takes the name after the save has begun.
+        let taken = path.clone();
+        let other = doc.design_mut().subscribe_document_saving(move |_| {
+            std::fs::write(&taken, "precious").unwrap();
+        });
+        assert!(doc.save_as(&path, "").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"precious");
+        assert!(saved.borrow().is_empty());
+        assert!(doc.path().is_none() && doc.is_dirty());
+        doc.design_mut().unsubscribe(other);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(doc.save_as(&path, "").unwrap(), 1);
+        assert_eq!(*saved.borrow(), [true]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn guids_have_the_layout_and_differ() {
