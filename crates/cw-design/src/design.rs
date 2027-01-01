@@ -91,18 +91,6 @@ pub struct Design {
     pub(crate) feature_edit: Option<crate::feature_edit::FeatureEdit>,
 }
 
-/// Whether an operation can move bodies to other places in the list a later feature sees.
-const fn moves_bodies(op: &Op) -> bool {
-    matches!(
-        op,
-        Op::SetSuppressed(..)
-            | Op::DeleteEntries(..)
-            | Op::Reorder { .. }
-            | Op::SetMarker(..)
-            | Op::RedefineFeature { .. }
-    )
-}
-
 impl Design {
     /// Applies the product preferences that govern new design objects.
     pub fn set_product_preferences(
@@ -290,7 +278,7 @@ impl Design {
             ops.extend(follow);
         }
         ops.extend(self.record_given()?);
-        if ops.iter().any(moves_bodies) {
+        if !(ops.iter()).all(|op| self.state.leaves_bodies(op)) {
             self.state.settle_places();
         }
         self.journal.push(Transaction {
@@ -337,15 +325,33 @@ impl Design {
         self.catalog.as_ref()
     }
 
+    /// Adds the record of their bodies to the features of a history from before it was
+    /// kept: those at the places each was given, as the design was when it was.
+    pub(crate) fn record_missing_bodies(&mut self) -> DesignResult<()> {
+        let missing =
+            (self.state.ungiven.iter()).any(|entry| !self.state.bodies_by_place(*entry).is_empty());
+        if missing {
+            self.replay(true)?;
+        }
+        self.state.ungiven.clear();
+        Ok(())
+    }
+
     /// Rebuilds the state from the seed and the history: each transaction is applied and
     /// followed by its recompute, exactly as when it was committed.
     fn rebuild(&mut self) -> DesignResult<()> {
+        self.replay(false)
+    }
+
+    /// As [`Self::rebuild`]; with `record` the bodies of features that have no record are
+    /// added to the history on the way.
+    fn replay(&mut self, record: bool) -> DesignResult<()> {
         let mut state = State::new(self.state.uid, &self.seed);
         state.root_name.clone_from(&self.state.root_name);
         let root_id = self.root_id();
         let mut sink = Vec::new();
         state.sketches.replaying = true;
-        for t in &self.journal {
+        for t in &mut self.journal {
             for op in &t.ops {
                 state.apply(op).map_err(|e| {
                     DesignError::internal(format!(
@@ -358,10 +364,19 @@ impl Design {
             compute_minimum(&mut state, self.computer.as_mut(), &mut sink).map_err(|e| {
                 DesignError::internal(format!("history recompute failed: {}", e.message()))
             })?;
+            if record {
+                for entry in std::mem::take(&mut state.ungiven) {
+                    let bodies = state.bodies_by_place(entry);
+                    if !bodies.is_empty() {
+                        let op = Op::BodiesGiven { entry, bodies };
+                        state.apply(&op)?;
+                        t.ops.push(op);
+                    }
+                }
+            }
             sink.clear();
         }
         state.sketches.replaying = false;
-        state.ungiven.clear();
         state.settle_places();
         self.state = state;
         self.set_root_id(root_id);
@@ -1519,9 +1534,7 @@ impl Design {
                 ));
             };
             let before = self.state.reorder_target(target);
-            let mut ops = self.missing_given()?;
-            ops.push(Op::Reorder { entry: i, before });
-            self.commit("reorder", true, ops)?;
+            self.commit("reorder", true, vec![Op::Reorder { entry: i, before }])?;
             Ok(true)
         })
     }
@@ -2042,9 +2055,7 @@ impl Design {
                 return Ok(true);
             }
             let label = if suppressed { "suppress" } else { "unsuppress" };
-            let mut ops = self.missing_given()?;
-            ops.push(Op::SetSuppressed(targets, suppressed));
-            self.commit(label, true, ops)?;
+            self.commit(label, true, vec![Op::SetSuppressed(targets, suppressed)])?;
             Ok(true)
         })
     }
