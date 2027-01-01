@@ -152,6 +152,7 @@ impl Product {
     }
 }
 
+use crate::saving::{Target, confirm};
 use crate::shell::Shell;
 mod jobs;
 mod parts;
@@ -609,12 +610,16 @@ impl Shell {
                         .set_file_name(format!("{}.pdf", d.name()))
                         .add_filter("PDF", &["pdf"])
                         .save_file()
-                        .map(|p| p.with_extension("pdf"))
+                        .map(|p| Target::from(p).renamed(|p| p.with_extension("pdf")))
                 } else {
-                    Some(argument.into())
+                    Some(PathBuf::from(argument).into())
                 };
-                if let Some(path) = target {
-                    let answer = e.pdf(&path);
+                if let Some(target) = target {
+                    let mut ask = |files: &[PathBuf]| argument.is_empty() && confirm(files);
+                    let answer = target
+                        .write(&mut ask, |p| e.pdf(p))
+                        .map(drop)
+                        .map_err(AppError::failed);
                     self.report_result("Export", answer);
                 }
             }
