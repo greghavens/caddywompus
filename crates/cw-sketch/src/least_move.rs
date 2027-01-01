@@ -26,7 +26,7 @@ use crate::entity::{CurveGeometry, EntityId, SketchEntity, SketchLine};
 use crate::error::SketchError;
 use crate::sketch::{Sketch, reflect_curve, scale_about_point, transform_curve};
 use crate::solve::{centre_of, features, radius_of};
-use crate::touch::{Carrier, error_at, near_touches};
+use crate::touch::{Carrier, error_at, followed, near_touches};
 use crate::trim::nearest_on_carrier;
 
 /// The distance within which a sketch point is a curve's defining point, and an equation
@@ -34,9 +34,6 @@ use crate::trim::nearest_on_carrier;
 const NEAR: f64 = 1e-6;
 /// The largest error of a solution.
 const MET: f64 = 1e-10;
-/// What a move of the place where two curves touch counts as, against one of the curves:
-/// next to nothing.
-const FAR: f64 = 0.01;
 /// How many of the places where two curves may come to touch are tried.
 const TOUCHES: usize = 6;
 
@@ -88,11 +85,14 @@ struct Setup {
     sized: bool,
 }
 
+/// A place on each of two curves.
+type Touching = [f64; 2];
+
 /// An equation of the solve.
 #[derive(Clone, Debug)]
 enum Equation {
     Constraint(GeometricConstraint, Option<[usize; 2]>),
-    /// Two curves touch, at places that are the two unknowns from this one on.
+    /// Two curves touch, at the pair of places with this number.
     Touch(EntityId, EntityId, usize),
     /// The driving dimension at a place in the sketch's list.
     Dimension(usize),
@@ -118,8 +118,8 @@ struct Problem<'a> {
     /// The constraints to meet, the new one first.
     constraints: Vec<GeometricConstraint>,
     start: Vec<f64>,
-    /// How many of the unknowns are places and radii; the rest say where curves touch.
-    unknowns: usize,
+    /// How many pairs of curves are to touch.
+    touches: usize,
 }
 
 fn line_direction(l: &SketchLine) -> Option<Vector3> {
@@ -308,7 +308,7 @@ impl<'a> Problem<'a> {
             equations: vec![Equation::Constraint(c.clone(), None)],
             constraints: vec![c.clone()],
             start: Vec::new(),
-            unknowns: 0,
+            touches: 0,
         };
         // The axis of a symmetry stays: it is what the two sides are measured by.
         let axis = match c {
@@ -387,8 +387,7 @@ impl<'a> Problem<'a> {
                 taking_part.insert(id);
             }
         }
-        problem.unknowns = problem.start.len();
-        if problem.unknowns == 0 {
+        if problem.start.is_empty() {
             return None;
         }
         problem.equations[0] = problem.equation(c);
@@ -428,13 +427,13 @@ impl<'a> Problem<'a> {
         Some(problem)
     }
 
-    /// The equation of a constraint; where two curves touch becomes two unknowns more.
+    /// The equation of a constraint.
     fn equation(&mut self, c: &GeometricConstraint) -> Equation {
         let joined = shared_ends(self.sketch, c);
         match c {
             GeometricConstraint::Tangent { first, second } if joined.is_none() => {
-                self.start.extend([0.0; 2]);
-                Equation::Touch(*first, *second, self.start.len() - 2)
+                self.touches += 1;
+                Equation::Touch(*first, *second, self.touches - 1)
             }
             _ => Equation::Constraint(c.clone(), joined),
         }
@@ -532,8 +531,23 @@ impl<'a> Problem<'a> {
         Some(plan)
     }
 
-    /// The errors of all equations at `x`.
-    fn errors(&self, x: &[f64]) -> Option<Vec<f64>> {
+    /// Where the pairs of curves that are to touch come nearest to it at `x`, from where they
+    /// did close by.
+    fn follow(&self, x: &[f64], at: &[Touching]) -> Option<Vec<Touching>> {
+        let plan = self.plan(x)?;
+        let pairs = self.equations.iter().filter_map(|e| match e {
+            Equation::Touch(first, second, i) => Some((first, second, at[*i])),
+            _ => None,
+        });
+        pairs
+            .map(|(a, b, near)| {
+                followed(&self.carrier(&plan, *a)?, &self.carrier(&plan, *b)?, near)
+            })
+            .collect()
+    }
+
+    /// The errors of all equations at `x`, the curves that are to touch doing so near `at`.
+    fn errors(&self, x: &[f64], at: &[Touching]) -> Option<Vec<f64>> {
         let plan = self.plan(x)?;
         let mut out = Vec::new();
         for e in &self.equations {
@@ -541,10 +555,10 @@ impl<'a> Problem<'a> {
                 Equation::Constraint(c, joined) => {
                     out.extend(error_of(self.sketch, &plan, c, *joined, &self.still)?);
                 }
-                Equation::Touch(first, second, from) => {
+                Equation::Touch(first, second, i) => {
                     let of = |id| self.carrier(&plan, id);
-                    let places = [x[*from] / FAR, x[*from + 1] / FAR];
-                    let [gap, turn] = error_at(&of(*first)?, &of(*second)?, places)?;
+                    let (a, b) = (of(*first)?, of(*second)?);
+                    let [gap, turn] = error_at(&a, &b, followed(&a, &b, at[*i])?)?;
                     out.extend([gap.x, gap.y, gap.z, turn.x, turn.y, turn.z]);
                 }
                 Equation::Dimension(i) => {
@@ -570,14 +584,14 @@ impl<'a> Problem<'a> {
     }
 
     /// The rate of every error with every unknown at `x`, by error.
-    fn rates(&self, x: &[f64], count: usize) -> Option<Vec<Vec<f64>>> {
+    fn rates(&self, x: &[f64], at: &[Touching], count: usize) -> Option<Vec<Vec<f64>>> {
         const STEP: f64 = 1e-6;
         let mut out = vec![vec![0.0; x.len()]; count];
         for i in 0..x.len() {
             let side = |by: f64| {
                 let mut x = x.to_vec();
                 x[i] += by;
-                self.errors(&x).filter(|e| e.len() == count)
+                self.errors(&x, at).filter(|e| e.len() == count)
             };
             let (up, down) = (side(STEP)?, side(-STEP)?);
             for (row, (u, d)) in out.iter_mut().zip(up.iter().zip(&down)) {
@@ -589,31 +603,31 @@ impl<'a> Problem<'a> {
 
     /// From `from` towards the solution nearest to where the unknowns are; `None` when the
     /// steps do not settle.
-    fn nearest(&self, from: &[f64]) -> Option<Vec<f64>> {
-        // The places where curves touch have no place of their own to stay near to.
-        let mut base = self.start.clone();
-        base[self.unknowns..].copy_from_slice(&from[self.unknowns..]);
-        let mut from = from.to_vec();
+    fn nearest(&self, from: &[f64], at: &[Touching]) -> Option<(Vec<f64>, Vec<Touching>)> {
+        let (mut from, mut at) = (from.to_vec(), at.to_vec());
         for _ in 0..60 {
-            let e = self.errors(&from)?;
-            let rates = self.rates(&from, e.len())?;
+            let e = self.errors(&from, &at)?;
+            let rates = self.rates(&from, &at, e.len())?;
             let wanted: Vec<f64> = rates
                 .iter()
                 .zip(&e)
                 .map(|(row, e)| {
-                    let gone: f64 = (0..from.len()).map(|i| row[i] * (from[i] - base[i])).sum();
+                    let gone: f64 = (0..from.len())
+                        .map(|i| row[i] * (from[i] - self.start[i]))
+                        .sum();
                     gone - e
                 })
                 .collect();
             let step = shortest(&rates, &wanted)?;
-            let next: Vec<f64> = base.iter().zip(&step).map(|(a, b)| a + b).collect();
+            let next: Vec<f64> = self.start.iter().zip(&step).map(|(a, b)| a + b).collect();
             let moved = next
                 .iter()
                 .zip(&from)
                 .fold(0.0, |m: f64, (a, b)| m.max((a - b).abs()));
             from = next;
+            at = self.follow(&from, &at)?;
             if moved < 1e-9 {
-                return Some(from);
+                return Some((from, at));
             }
         }
         None
@@ -637,21 +651,25 @@ impl<'a> Problem<'a> {
     }
 
     /// From `x` by the shortest steps to where every equation is met.
-    fn meet(&self, mut x: Vec<f64>) -> Option<Vec<f64>> {
+    fn meet(&self, x: &[f64], at: &[Touching]) -> Option<(Vec<f64>, Vec<Touching>)> {
         let worst = |e: &[f64]| e.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
+        let (mut x, mut at) = (x.to_vec(), at.to_vec());
         for _ in 0..60 {
-            let e = self.errors(&x)?;
+            let e = self.errors(&x, &at)?;
             if worst(&e) <= MET {
-                return self.accepts(&x).then_some(x);
+                return self.accepts(&x).then_some((x, at));
             }
-            let rates = self.rates(&x, e.len())?;
+            let rates = self.rates(&x, &at, e.len())?;
             let wanted: Vec<f64> = e.iter().map(|v| -v).collect();
             let step = shortest(&rates, &wanted)?;
             // A step past what the geometry can be, or away from it, is cut short.
             let mut part = 1.0;
             x = loop {
                 let next: Vec<f64> = x.iter().zip(&step).map(|(a, b)| a + b * part).collect();
-                if self.errors(&next).is_some_and(|n| worst(&n) < worst(&e)) {
+                if self
+                    .errors(&next, &at)
+                    .is_some_and(|n| worst(&n) < worst(&e))
+                {
                     break next;
                 }
                 part /= 2.0;
@@ -659,6 +677,7 @@ impl<'a> Problem<'a> {
                     return None;
                 }
             };
+            at = self.follow(&x, &at)?;
         }
         None
     }
@@ -667,7 +686,6 @@ impl<'a> Problem<'a> {
     fn moved(&self, x: &[f64]) -> f64 {
         x.iter()
             .zip(&self.start)
-            .take(self.unknowns)
             .map(|(a, b)| (a - b).powi(2))
             .sum::<f64>()
             .sqrt()
@@ -676,38 +694,38 @@ impl<'a> Problem<'a> {
     /// The nearest solution found from one start, over the places where the curves of the
     /// new constraint may come to touch; other pairs touch where they are nearest to.
     fn solve_from(&self, x: &[f64]) -> Option<Vec<f64>> {
-        let mut seeds = vec![x.to_vec()];
+        let mut seeds: Vec<Vec<Touching>> = vec![Vec::new()];
         let plan = self.plan(x)?;
         for (i, e) in self.equations.iter().enumerate() {
-            let Equation::Touch(first, second, from) = e else {
+            let Equation::Touch(first, second, _) = e else {
                 continue;
             };
             let of = |id| self.carrier(&plan, id);
             let places = near_touches(&of(*first)?, &of(*second)?);
             let few = places.iter().take(if i == 0 { TOUCHES } else { 1 });
             seeds = few
-                .flat_map(|at| {
-                    seeds.iter().map(|x| {
-                        let mut x = x.clone();
-                        (x[*from], x[*from + 1]) = (at[0] * FAR, at[1] * FAR);
-                        x
-                    })
-                })
+                .flat_map(|at| seeds.iter().map(|s| [s.as_slice(), &[*at]].concat()))
                 .collect();
         }
         seeds
             .iter()
-            .filter_map(|x| self.solve_at(x))
+            .filter_map(|at| self.solve_at(x, at))
             .min_by(|a, b| self.moved(a).total_cmp(&self.moved(b)))
     }
 
     /// The solution found from one start.
-    fn solve_at(&self, x: &[f64]) -> Option<Vec<f64>> {
-        let near = self.nearest(x).and_then(|x| self.meet(x));
+    fn solve_at(&self, x: &[f64], at: &[Touching]) -> Option<Vec<f64>> {
+        let near = self
+            .nearest(x, at)
+            .and_then(|(x, at)| self.meet(&x, &at))
+            .map(|(x, _)| x);
         near.or_else(|| {
-            let met = self.meet(x.to_vec())?;
+            let (met, at) = self.meet(x, at)?;
             // From a solution the nearest one is easier to come to.
-            let near = self.nearest(&met).and_then(|x| self.meet(x));
+            let near = self
+                .nearest(&met, &at)
+                .and_then(|(x, at)| self.meet(&x, &at))
+                .map(|(x, _)| x);
             Some(
                 near.filter(|x| self.moved(x) < self.moved(&met))
                     .unwrap_or(met),
