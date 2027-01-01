@@ -1181,7 +1181,7 @@ impl State {
                         G::EdgeFlange { .. } | G::DetailedFlange { .. } | G::ContourFlange { .. },
                         _,
                         Some(fields),
-                    ) if old == spec
+                    ) if old.same_but_places(spec)
                         || matches!(spec, G::DetailedFlange { .. })
                             && crate::sheet_metal::same_flange_inputs(old, spec) =>
                     {
