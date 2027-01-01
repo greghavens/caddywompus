@@ -14,18 +14,19 @@
 //! the solve starts from the free curves turned, and the free points shifted, both ways. A
 //! line that would lose most of its length turns with its length kept instead, when it can.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cw_geom::Arc3D;
 use cw_math::{Matrix4, Point3, Vector3};
 
 use crate::constraints::GeometricConstraint;
-use crate::contact::{Round, ends, joint, middle_of, reflect, touching_shift};
+use crate::contact::{End, Round, ends, joint, middle_of, reflect};
 use crate::edit_plan::EditPlan;
 use crate::entity::{CurveGeometry, EntityId, SketchEntity, SketchLine};
 use crate::error::SketchError;
 use crate::sketch::{Sketch, reflect_curve, scale_about_point, transform_curve};
 use crate::solve::{centre_of, features, radius_of};
+use crate::touch::{Carrier, error_at, near_touches};
 use crate::trim::nearest_on_carrier;
 
 /// The distance within which a sketch point is a curve's defining point, and an equation
@@ -33,6 +34,11 @@ use crate::trim::nearest_on_carrier;
 const NEAR: f64 = 1e-6;
 /// The largest error of a solution.
 const MET: f64 = 1e-10;
+/// What a move of the place where two curves touch counts as, against one of the curves:
+/// next to nothing.
+const FAR: f64 = 0.01;
+/// How many of the places where two curves may come to touch are tried.
+const TOUCHES: usize = 6;
 
 fn conflict() -> SketchError {
     SketchError::InvalidGeometry("constraint_conflict")
@@ -86,6 +92,8 @@ struct Setup {
 #[derive(Clone, Debug)]
 enum Equation {
     Constraint(GeometricConstraint, Option<[usize; 2]>),
+    /// Two curves touch, at places that are the two unknowns from this one on.
+    Touch(EntityId, EntityId, usize),
     /// The driving dimension at a place in the sketch's list.
     Dimension(usize),
     /// The arc at a place among the followers has its ends at one distance.
@@ -94,12 +102,24 @@ enum Equation {
     Length(usize, f64),
 }
 
+/// A curve that does not move: its ends and its course, worked out once.
+#[derive(Clone, Debug)]
+struct Still {
+    ends: Option<[End; 2]>,
+    carrier: Option<Carrier>,
+}
+
 struct Problem<'a> {
+    still: BTreeMap<EntityId, Still>,
     sketch: &'a Sketch,
     places: Vec<Unknown>,
     followers: Vec<Follower>,
     equations: Vec<Equation>,
+    /// The constraints to meet, the new one first.
+    constraints: Vec<GeometricConstraint>,
     start: Vec<f64>,
+    /// How many of the unknowns are places and radii; the rest say where curves touch.
+    unknowns: usize,
 }
 
 fn line_direction(l: &SketchLine) -> Option<Vector3> {
@@ -133,6 +153,7 @@ fn error_of(
     plan: &EditPlan,
     c: &GeometricConstraint,
     joined: Option<[usize; 2]>,
+    still: &BTreeMap<EntityId, Still>,
 ) -> Option<Vec<f64>> {
     use GeometricConstraint as C;
     let curve = |id: &EntityId| curve_of(s, plan, *id);
@@ -140,6 +161,10 @@ fn error_of(
     let line = |id: &EntityId| match curve(id)? {
         CurveGeometry::Line(l) => Some(l),
         _ => None,
+    };
+    let ends_of = |id: &EntityId| match still.get(id) {
+        Some(still) => still.ends,
+        None => ends(&curve(id)?),
     };
     let flat = |v: Vector3| vec![v.x, v.y, v.z];
     Some(match c {
@@ -238,45 +263,16 @@ fn error_of(
             }
         }
         C::Tangent { first, second } => {
-            let (a, b) = (curve(first)?, curve(second)?);
-            if let Some([i, j]) = joined {
-                let (p, q) = (ends(&a)?[i], ends(&b)?[j]);
-                let mut out = flat(p.at - q.at);
-                out.extend(flat(p.into.cross(q.into)));
-                return Some(out);
-            }
-            match (&a, &b) {
-                (CurveGeometry::Line(l), g) | (g, CurveGeometry::Line(l)) => {
-                    let round = Round::of(g)?;
-                    let (d, n) = (line_direction(l)?, round.normal());
-                    let off = off_line(l, round.centre)?;
-                    vec![
-                        off.length() - round.extent(n.cross(d)),
-                        d.dot(n),
-                        off.dot(n),
-                    ]
-                }
-                (g, h) => match (radius_of(g), radius_of(h)) {
-                    (Some(r), Some(t)) => {
-                        let v = centre_of(h)? - centre_of(g)?;
-                        let (n, m) = (Round::of(g)?.normal(), Round::of(h)?.normal());
-                        let (out, inside) = (v.length() - (r + t), v.length() - (r - t).abs());
-                        let mut all = flat(n.cross(m));
-                        all.push(v.dot(n));
-                        all.push(if out.abs() <= inside.abs() {
-                            out
-                        } else {
-                            inside
-                        });
-                        all
-                    }
-                    _ => vec![touching_shift(&Round::of(g)?, &Round::of(h)?).length()],
-                },
-            }
+            // Curves that share no end touch anywhere: see `Equation::Touch`.
+            let [i, j] = joined?;
+            let (p, q) = (ends_of(first)?[i], ends_of(second)?[j]);
+            let mut out = flat(p.at - q.at);
+            out.extend(flat(p.into.cross(q.into)));
+            out
         }
         C::Smooth { first, second } => {
             let [i, j] = joined?;
-            let (p, q) = (ends(&curve(first)?)?[i], ends(&curve(second)?)?[j]);
+            let (p, q) = (ends_of(first)?[i], ends_of(second)?[j]);
             let mut out = flat(p.at - q.at);
             out.extend(flat(p.into.cross(q.into)));
             out.extend(flat(p.curvature - q.curvature));
@@ -305,11 +301,14 @@ impl<'a> Problem<'a> {
             }
         }
         let mut problem = Self {
+            still: BTreeMap::new(),
             sketch,
             places: Vec::new(),
             followers: Vec::new(),
             equations: vec![Equation::Constraint(c.clone(), None)],
+            constraints: vec![c.clone()],
             start: Vec::new(),
+            unknowns: 0,
         };
         // The axis of a symmetry stays: it is what the two sides are measured by.
         let axis = match c {
@@ -388,20 +387,37 @@ impl<'a> Problem<'a> {
                 taking_part.insert(id);
             }
         }
-        if let Equation::Constraint(c, joined) = &mut problem.equations[0] {
-            *joined = shared_ends(sketch, c);
+        problem.unknowns = problem.start.len();
+        if problem.unknowns == 0 {
+            return None;
         }
+        problem.equations[0] = problem.equation(c);
         // What holds between them now goes on holding.
         let now = EditPlan::default();
-        let met = |e: Option<Vec<f64>>| e.is_some_and(|e| e.iter().all(|v| v.abs() <= NEAR));
         for other in &sketch.constraints {
-            let joined = shared_ends(sketch, other);
             if other.entities().iter().any(|e| taking_part.contains(e))
-                && met(error_of(sketch, &now, other, joined))
+                && sketch.is_met(&now, other) == Some(true)
             {
-                problem
-                    .equations
-                    .push(Equation::Constraint(other.clone(), joined));
+                let equation = problem.equation(other);
+                problem.equations.push(equation);
+                problem.constraints.push(other.clone());
+            }
+        }
+        for c in &problem.constraints {
+            let (GeometricConstraint::Tangent { first, second }
+            | GeometricConstraint::Smooth { first, second }) = c
+            else {
+                continue;
+            };
+            for id in [first, second] {
+                if problem.followers.iter().all(|f| f.id != *id)
+                    && let Some(g) = curve_of(sketch, &now, *id)
+                {
+                    problem.still.entry(*id).or_insert_with(|| Still {
+                        ends: ends(&g),
+                        carrier: Carrier::of(&g),
+                    });
+                }
             }
         }
         for (i, d) in sketch.dimensions.iter().enumerate() {
@@ -410,6 +426,18 @@ impl<'a> Problem<'a> {
             }
         }
         Some(problem)
+    }
+
+    /// The equation of a constraint; where two curves touch becomes two unknowns more.
+    fn equation(&mut self, c: &GeometricConstraint) -> Equation {
+        let joined = shared_ends(self.sketch, c);
+        match c {
+            GeometricConstraint::Tangent { first, second } if joined.is_none() => {
+                self.start.extend([0.0; 2]);
+                Equation::Touch(*first, *second, self.start.len() - 2)
+            }
+            _ => Equation::Constraint(c.clone(), joined),
+        }
     }
 
     /// The number of a place among the unknowns. One that is off the plane, or is asked to
@@ -511,7 +539,13 @@ impl<'a> Problem<'a> {
         for e in &self.equations {
             match e {
                 Equation::Constraint(c, joined) => {
-                    out.extend(error_of(self.sketch, &plan, c, *joined)?);
+                    out.extend(error_of(self.sketch, &plan, c, *joined, &self.still)?);
+                }
+                Equation::Touch(first, second, from) => {
+                    let of = |id| self.carrier(&plan, id);
+                    let places = [x[*from] / FAR, x[*from + 1] / FAR];
+                    let [gap, turn] = error_at(&of(*first)?, &of(*second)?, places)?;
+                    out.extend([gap.x, gap.y, gap.z, turn.x, turn.y, turn.z]);
                 }
                 Equation::Dimension(i) => {
                     let d = &self.sketch.dimensions[*i];
@@ -556,6 +590,9 @@ impl<'a> Problem<'a> {
     /// From `from` towards the solution nearest to where the unknowns are; `None` when the
     /// steps do not settle.
     fn nearest(&self, from: &[f64]) -> Option<Vec<f64>> {
+        // The places where curves touch have no place of their own to stay near to.
+        let mut base = self.start.clone();
+        base[self.unknowns..].copy_from_slice(&from[self.unknowns..]);
         let mut from = from.to_vec();
         for _ in 0..60 {
             let e = self.errors(&from)?;
@@ -564,14 +601,12 @@ impl<'a> Problem<'a> {
                 .iter()
                 .zip(&e)
                 .map(|(row, e)| {
-                    let gone: f64 = (0..from.len())
-                        .map(|i| row[i] * (from[i] - self.start[i]))
-                        .sum();
+                    let gone: f64 = (0..from.len()).map(|i| row[i] * (from[i] - base[i])).sum();
                     gone - e
                 })
                 .collect();
             let step = shortest(&rates, &wanted)?;
-            let next: Vec<f64> = self.start.iter().zip(&step).map(|(a, b)| a + b).collect();
+            let next: Vec<f64> = base.iter().zip(&step).map(|(a, b)| a + b).collect();
             let moved = next
                 .iter()
                 .zip(&from)
@@ -584,13 +619,30 @@ impl<'a> Problem<'a> {
         None
     }
 
+    /// The course of a curve as planned.
+    fn carrier(&self, plan: &EditPlan, id: EntityId) -> Option<Carrier> {
+        match self.still.get(&id) {
+            Some(still) => still.carrier.clone(),
+            None => Carrier::of(&curve_of(self.sketch, plan, id)?),
+        }
+    }
+
+    /// Whether the geometry at `x` meets the constraints by the check it is taken by.
+    fn accepts(&self, x: &[f64]) -> bool {
+        self.plan(x).is_some_and(|plan| {
+            self.constraints
+                .iter()
+                .all(|c| self.sketch.is_met(&plan, c) == Some(true))
+        })
+    }
+
     /// From `x` by the shortest steps to where every equation is met.
     fn meet(&self, mut x: Vec<f64>) -> Option<Vec<f64>> {
         let worst = |e: &[f64]| e.iter().fold(0.0, |m: f64, v| m.max(v.abs()));
         for _ in 0..60 {
             let e = self.errors(&x)?;
             if worst(&e) <= MET {
-                return Some(x);
+                return self.accepts(&x).then_some(x);
             }
             let rates = self.rates(&x, e.len())?;
             let wanted: Vec<f64> = e.iter().map(|v| -v).collect();
@@ -615,13 +667,42 @@ impl<'a> Problem<'a> {
     fn moved(&self, x: &[f64]) -> f64 {
         x.iter()
             .zip(&self.start)
+            .take(self.unknowns)
             .map(|(a, b)| (a - b).powi(2))
             .sum::<f64>()
             .sqrt()
     }
 
-    /// The solution found from one start.
+    /// The nearest solution found from one start, over the places where the curves of the
+    /// new constraint may come to touch; other pairs touch where they are nearest to.
     fn solve_from(&self, x: &[f64]) -> Option<Vec<f64>> {
+        let mut seeds = vec![x.to_vec()];
+        let plan = self.plan(x)?;
+        for (i, e) in self.equations.iter().enumerate() {
+            let Equation::Touch(first, second, from) = e else {
+                continue;
+            };
+            let of = |id| self.carrier(&plan, id);
+            let places = near_touches(&of(*first)?, &of(*second)?);
+            let few = places.iter().take(if i == 0 { TOUCHES } else { 1 });
+            seeds = few
+                .flat_map(|at| {
+                    seeds.iter().map(|x| {
+                        let mut x = x.clone();
+                        (x[*from], x[*from + 1]) = (at[0] * FAR, at[1] * FAR);
+                        x
+                    })
+                })
+                .collect();
+        }
+        seeds
+            .iter()
+            .filter_map(|x| self.solve_at(x))
+            .min_by(|a, b| self.moved(a).total_cmp(&self.moved(b)))
+    }
+
+    /// The solution found from one start.
+    fn solve_at(&self, x: &[f64]) -> Option<Vec<f64>> {
         let near = self.nearest(x).and_then(|x| self.meet(x));
         near.or_else(|| {
             let met = self.meet(x.to_vec())?;
