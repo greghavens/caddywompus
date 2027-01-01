@@ -92,6 +92,8 @@ pub(crate) struct BuiltSolids {
     owners: std::rc::Rc<Vec<u64>>,
     pub changes: std::rc::Rc<crate::geometry::BodyChanges>,
     sources: std::rc::Rc<BTreeMap<usize, (u64, u32)>>,
+    /// The places of the bodies of each feature that has them recorded.
+    places: std::rc::Rc<BTreeMap<u64, Vec<usize>>>,
 }
 type CachedBodies = (u64, u64, BuiltSolids);
 
@@ -2331,6 +2333,29 @@ impl crate::state::State {
         result
     }
 
+    /// The bodies built at an earlier revision are those of this one too.
+    pub(crate) fn keep_solids(&self, earlier: u64) {
+        BODIES.with(|cache| {
+            for (uid, revision, _) in cache.borrow_mut().iter_mut() {
+                if (*uid, *revision) == (self.uid, earlier) {
+                    *revision = self.revision;
+                }
+            }
+        });
+    }
+
+    /// Writes the places the bodies of the features have now into their geometry.
+    pub(crate) fn settle_places(&mut self) {
+        let places = self.built_solids().places;
+        for (entry, now) in places.iter() {
+            if let Some(geometry) = self.feature_geometry.get_mut(entry) {
+                for (slot, place) in geometry.body_slots_mut().into_iter().zip(now) {
+                    *slot = *place;
+                }
+            }
+        }
+    }
+
     pub(crate) fn built_solids(&self) -> BuiltSolids {
         let key = (self.uid, self.revision);
         if let Some(found) = BODIES.with(|cache| {
@@ -2383,6 +2408,7 @@ impl crate::state::State {
                         index: e.index,
                         geometry,
                         parameters: self.entry_parameters(e.index),
+                        given: self.given_bodies.get(&e.index).map(Vec::as_slice),
                     },
                 ))
             })
@@ -2422,7 +2448,7 @@ impl crate::state::State {
                 components.push(*c);
             }
         }
-        let mut changes = crate::geometry::BodyChanges::new();
+        let mut course = crate::geometry::Course::default();
         let mut all = Vec::new();
         let mut owners = Vec::new();
         for c in components {
@@ -2441,6 +2467,7 @@ impl crate::state::State {
             );
             let mut ids = base_sources.remove(&c).unwrap_or_default();
             let mut reliable = ids.len() == base.len();
+            course.ids.clone_from(&ids);
             let built = build_bodies(
                 base,
                 &features,
@@ -2448,32 +2475,13 @@ impl crate::state::State {
                 &lookup,
                 &|_, refs| state.path_segments(refs),
                 &|_, k, points| state.drill_locations(k, points),
-                &mut changes,
+                &mut course,
             );
             // Follow the actual kernel slots even if a failed feature has
             // left history and geometry with different body counts.
             for f in &features {
-                let mut ordinal = 0;
-                for edit in changes.get(&f.index).into_iter().flatten() {
-                    use crate::geometry::BodyChange;
-                    match *edit {
-                        BodyChange::Insert(slot) | BodyChange::Instance(slot, _)
-                            if slot <= ids.len() =>
-                        {
-                            let output = if let BodyChange::Instance(_, i) = *edit {
-                                i
-                            } else {
-                                ordinal
-                            };
-                            ids.insert(slot, (f.index, output));
-                            ordinal += 1;
-                        }
-                        BodyChange::Remove(slot) if slot < ids.len() => {
-                            ids.remove(slot);
-                        }
-                        BodyChange::Modify(_) | BodyChange::BossPoint(..) => {}
-                        _ => reliable = false,
-                    }
+                if let Some(changes) = course.changes.get(&f.index) {
+                    reliable &= crate::geometry::follow_changes(&mut ids, f.index, changes);
                 }
             }
             if reliable && ids.len() == built.len() {
@@ -2491,7 +2499,8 @@ impl crate::state::State {
         let built = BuiltSolids {
             bodies: all.into(),
             owners: owners.into(),
-            changes: changes.into(),
+            changes: course.changes.into(),
+            places: course.places.into(),
             sources: sources.into(),
         };
         BODIES.with(|cache| {
