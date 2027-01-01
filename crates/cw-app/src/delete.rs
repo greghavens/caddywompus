@@ -78,41 +78,45 @@ impl Doomed {
             .copied()
             .filter(|b| !direct && matches!(design.body_timeline_object(*b), Ok(None)));
         let removed: Vec<BodyKey> = self.removed.iter().copied().chain(loose).collect();
-        design.begin_transaction("Delete");
-        if !removed.is_empty() {
-            tell(remove_bodies(design, &removed));
-        }
-        if direct && !self.bodies.is_empty() {
-            tell(design.delete_direct_bodies(&self.bodies));
-        }
-        for key in &self.constructions {
-            tell(design.delete_construction(key));
-        }
-        // The inner ones first, whose paths lead through the outer ones; an instance seen
-        // through several goes once.
-        let mut paths = self.occurrences.clone();
-        paths.sort_by_key(|p| std::cmp::Reverse(p.depth()));
-        let mut gone = Vec::new();
-        for path in paths {
-            if gone.contains(&path.leaf()) {
-                continue;
+        let done = design.as_one_change("Delete", |design| {
+            if !removed.is_empty() {
+                tell(remove_bodies(design, &removed));
             }
-            gone.push(path.leaf());
-            // One in a component that went with another is gone as well.
-            if design.occurrence_exists(&path) {
-                tell(design.delete_occurrence(path));
+            if direct && !self.bodies.is_empty() {
+                tell(design.delete_direct_bodies(&self.bodies));
             }
-        }
-        entries.retain(|k| design.entry_kind(*k).is_some());
-        if !entries.is_empty() {
-            match design.delete_objects(&entries) {
-                Ok(false) => tell(Err(cw_design::error::DesignError::bad_call(
-                    "one of the items cannot be deleted",
-                ))),
-                r => tell(r),
+            for key in &self.constructions {
+                tell(design.delete_construction(key));
             }
+            // The inner ones first, whose paths lead through the outer ones; an instance seen
+            // through several goes once.
+            let mut paths = self.occurrences.clone();
+            paths.sort_by_key(|p| std::cmp::Reverse(p.depth()));
+            let mut gone = Vec::new();
+            for path in paths {
+                if gone.contains(&path.leaf()) {
+                    continue;
+                }
+                gone.push(path.leaf());
+                // One in a component that went with another is gone as well.
+                if design.occurrence_exists(&path) {
+                    tell(design.delete_occurrence(path));
+                }
+            }
+            entries.retain(|k| design.entry_kind(*k).is_some());
+            if !entries.is_empty() {
+                match design.delete_objects(&entries) {
+                    Ok(false) => tell(Err(cw_design::error::DesignError::bad_call(
+                        "one of the items cannot be deleted",
+                    ))),
+                    r => tell(r),
+                }
+            }
+            Ok(())
+        });
+        if let Err(e) = done {
+            failures.push(e.message().to_owned());
         }
-        design.commit_transaction();
         failures
     }
 }
