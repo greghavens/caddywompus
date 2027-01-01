@@ -429,7 +429,9 @@ mod tests {
         };
         // a nest is no sheet
         select(doc, "Nest.1");
-        assert!(nesting::export_selected(doc, |_, _| panic!("no sheet"), none).is_err());
+        assert!(
+            nesting::export_selected(doc, |_, _| panic!("no sheet"), none, &mut |_| false).is_err()
+        );
         doc.selection.clear();
         let sheets: Vec<String> = {
             let study = tree(doc).children[4].children[0].clone();
@@ -460,6 +462,7 @@ mod tests {
                 Some(file.clone())
             },
             none,
+            &mut |_| panic!("nothing is there"),
         )
         .unwrap();
         let written = file.with_extension("dxf");
@@ -468,7 +471,7 @@ mod tests {
         assert!(text.contains("$INSUNITS\n70\n4\n"), "{text}");
         assert_eq!(text.matches("0\nLINE\n8\n1\n").count(), 4);
         // cancelled: nothing is written
-        assert!(nesting::export_selected(doc, |_, _| None, none).is_err());
+        assert!(nesting::export_selected(doc, |_, _| None, none, &mut |_| false).is_err());
         // several sheets: a folder, each sheet under its own name
         select(doc, &sheets[1]);
         nesting::export_selected(
@@ -478,11 +481,29 @@ mod tests {
                 assert_eq!(last, Some(folder.path()));
                 Some(folder.path().to_path_buf())
             },
+            &mut |_| panic!("nothing is there"),
         )
         .unwrap();
-        for label in &sheets {
-            assert!(folder.path().join(format!("{label}.dxf")).is_file());
-        }
+        let files: Vec<_> = sheets
+            .iter()
+            .map(|label| folder.path().join(format!("{label}.dxf")))
+            .collect();
+        assert!(files.iter().all(|f| f.is_file()));
+        // a folder says nothing of the files in it: they are asked about, all at once
+        std::fs::write(&files[0], "precious").unwrap();
+        let mut asked = Vec::new();
+        let mut again = |answer: bool| {
+            let pick = |_: Option<&std::path::Path>| Some(folder.path().to_path_buf());
+            nesting::export_selected(doc, |_, _| None, pick, &mut |files| {
+                asked.push(files.len());
+                answer
+            })
+        };
+        assert!(again(false).is_err());
+        assert_eq!(std::fs::read(&files[0]).unwrap(), b"precious");
+        again(true).unwrap();
+        assert_ne!(std::fs::read(&files[0]).unwrap(), b"precious");
+        assert_eq!(asked, [files.len(), files.len()]);
     }
 
     #[test]
@@ -525,7 +546,7 @@ mod tests {
         select(doc, &label);
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("plate.dxf");
-        nesting::export_selected(doc, |_, _| Some(file.clone()), |_| None).unwrap();
+        nesting::export_selected(doc, |_, _| Some(file.clone()), |_| None, &mut |_| false).unwrap();
         let text = std::fs::read_to_string(&file).unwrap();
         // the sheet is drawn with the plate
         assert!(
