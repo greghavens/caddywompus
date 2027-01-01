@@ -292,6 +292,9 @@ impl Shell {
         doc.selection
             .iter()
             .find_map(|s| {
+                if let Some(point) = self.stored_point(s) {
+                    return Some(point);
+                }
                 let rest = s.entity.id().strip_prefix("vertex:")?;
                 let mut parts = rest.split(':').filter_map(|v| v.parse::<usize>().ok());
                 let (b, v) = (parts.next()?, parts.next()?);
