@@ -535,6 +535,10 @@ impl Shell {
     /// Applies a body command's dialog to the selection; the selection clears when it
     /// succeeds. While a feature is being edited the dialog changes that feature.
     pub(crate) fn apply_body_dialog(&mut self, dialog: &BodyDialog) -> Result<(), String> {
+        if self.is_untouched(dialog) {
+            self.abandon_feature_edit();
+            return Ok(());
+        }
         let unit = crate::grid_dialogs::active_unit(self).unit();
         let with_unit = |t: &str| {
             let t = t.trim();
