@@ -1,8 +1,9 @@
 //! Deleting timeline entries and bodies: what depends on them, and the features that stay
 //! keep the bodies they were given.
 //!
-//! Features name their bodies by the place among the component's bodies just before them.
-//! When an entry goes, those places move, so the features after it are told the new ones.
+//! Features name their bodies by the place among the component's bodies just before them,
+//! and the design records what made each of those bodies, so that they are found wherever
+//! they are when entries before the feature go, are suppressed or move.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -23,17 +24,8 @@ const DEPENDENT_SELECTOR: u32 = 3;
 /// The place of a body that is no longer there.
 const GONE: usize = usize::MAX;
 
-/// A body by its component, the entry that made it and its ordinal there.
-type Slot = (u64, u64, u32);
-
-/// What goes with the deletion of entries, and the new body places of those that stay.
-#[derive(Debug, Default)]
-struct Plan {
-    /// The entries that depend on the deleted ones, in timeline order.
-    dependents: Vec<u64>,
-    /// The entries whose places change, with all their places.
-    moved: Vec<(u64, Vec<usize>)>,
-}
+/// A body by the entry that made it and its ordinal there.
+type Made = (u64, u32);
 
 impl FeatureGeometry {
     /// The component-local places of the bodies the feature was given, always in one order.
@@ -127,96 +119,66 @@ impl FeatureGeometry {
 }
 
 impl State {
-    /// The bodies before the entry at a timeline position.
-    fn slots_before(&self, position: usize) -> Vec<Slot> {
-        self.history_bodies_before(position)
-            .iter()
-            .map(|b| (b.component, b.source, b.ordinal))
-            .collect()
+    /// The bodies a feature names by their places, as they are just before it.
+    pub(crate) fn bodies_by_place(&self, entry: u64) -> Vec<Option<Made>> {
+        let slots = (self.feature_geometry.get(&entry))
+            .map(FeatureGeometry::body_slots)
+            .unwrap_or_default();
+        let (Some(at), false) = (self.pos(entry), slots.is_empty()) else {
+            return Vec::new();
+        };
+        let component = self.entries[at].component;
+        let own: Vec<Made> = (self.history_bodies_before(at).iter())
+            .filter(|b| b.component == component)
+            .map(|b| (b.source, b.ordinal))
+            .collect();
+        slots.iter().map(|slot| own.get(*slot).copied()).collect()
     }
 
-    /// Follows the bodies along the timeline with and without the entries `picked`, and
-    /// without those that depend on them when they are to go `along`.
-    fn plan_removal(&self, picked: &BTreeSet<u64>, along: bool) -> Plan {
-        let mut plan = Plan::default();
+    /// The bodies a feature was given.
+    fn given(&self, entry: u64) -> Vec<Option<Made>> {
+        match self.given_bodies.get(&entry) {
+            Some(bodies) => bodies.clone(),
+            None => self.bodies_by_place(entry),
+        }
+    }
+
+    /// The entries that depend on some others, in timeline order: they were given a body
+    /// of theirs, change one, or name them or something of theirs.
+    fn dependents_of(&self, picked: &BTreeSet<u64>) -> Vec<u64> {
+        let mut out = Vec::new();
         let mut doomed = picked.clone();
         let mask = supported_dependencies(DEPENDENT_SELECTOR);
-        let mut before = self.slots_before(0);
-        // The bodies there are without the doomed entries.
-        let mut kept = before.clone();
+        let bodies_before = |at: usize| -> BTreeSet<Made> {
+            (self.history_bodies_before(at).iter())
+                .map(|b| (b.source, b.ordinal))
+                .collect()
+        };
+        let mut before = bodies_before(0);
         for (at, entry) in self.entries.iter().enumerate() {
-            let after = self.slots_before(at + 1);
-            let geometry = self.feature_geometry.get(&entry.index);
-            let slots = geometry
-                .map(FeatureGeometry::body_slots)
-                .unwrap_or_default();
-            let given: Vec<Option<Slot>> = (slots.iter())
-                .map(|slot| {
-                    let mut own = before.iter().filter(|b| b.0 == entry.component);
-                    own.nth(*slot).copied()
-                })
-                .collect();
-            if along && !doomed.contains(&entry.index) && !entry.is_group() {
-                let of_doomed = |b: &Slot| doomed.contains(&b.1);
-                let depends = given.iter().flatten().any(of_doomed)
-                    || before.iter().any(|b| of_doomed(b) && !after.contains(b))
-                    || (self.modified_bodies(entry.index).iter()).any(|b| doomed.contains(&b.0))
+            let after = bodies_before(at + 1);
+            let index = entry.index;
+            if !doomed.contains(&index) && !entry.is_group() {
+                let of_doomed = |b: &Made| doomed.contains(&b.0);
+                let geometry = self.feature_geometry.get(&index);
+                let depends = self.given(index).iter().flatten().any(of_doomed)
+                    || before.difference(&after).any(of_doomed)
+                    || self.modified_bodies(index).iter().any(of_doomed)
                     || geometry.is_some_and(|g| {
                         let named = g.named_entries();
                         (named.iter().chain(&g.section_sketches())).any(|e| doomed.contains(e))
                     })
-                    || (self.sketches.profile_inputs.get(&entry.index))
+                    || (self.sketches.profile_inputs.get(&index))
                         .is_some_and(|p| doomed.contains(&p.sketch))
-                    || !self.suppliers_with(entry.index, mask).is_disjoint(&doomed);
+                    || !self.suppliers_with(index, mask).is_disjoint(&doomed);
                 if depends {
-                    doomed.insert(entry.index);
-                    plan.dependents.push(entry.index);
-                }
-            }
-            if !doomed.contains(&entry.index) {
-                if !given.is_empty() {
-                    let own: Vec<&Slot> = kept.iter().filter(|b| b.0 == entry.component).collect();
-                    let places: Vec<usize> = given
-                        .iter()
-                        .zip(&slots)
-                        .map(|(b, old)| match b {
-                            Some(b) => own.iter().position(|k| *k == b).unwrap_or(GONE),
-                            None => *old,
-                        })
-                        .collect();
-                    if slots != places {
-                        plan.moved.push((entry.index, places));
-                    }
-                }
-                kept.retain(|b| !before.contains(b) || after.contains(b));
-                for (i, body) in after.iter().enumerate() {
-                    if !before.contains(body) {
-                        let next = after[i + 1..]
-                            .iter()
-                            .find_map(|b| kept.iter().position(|k| k == b));
-                        kept.insert(next.unwrap_or(kept.len()), *body);
-                    }
+                    doomed.insert(index);
+                    out.push(index);
                 }
             }
             before = after;
         }
-        plan
-    }
-
-    /// Tells a feature the places its bodies have now.
-    pub(crate) fn set_body_slots(&mut self, entry: u64, places: &[usize]) -> DesignResult<()> {
-        let slots = self
-            .feature_geometry
-            .get_mut(&entry)
-            .map(FeatureGeometry::body_slots_mut)
-            .unwrap_or_default();
-        if slots.len() != places.len() {
-            return Err(DesignError::internal("the feature has other bodies"));
-        }
-        for (slot, place) in slots.into_iter().zip(places) {
-            *slot = *place;
-        }
-        Ok(())
+        out
     }
 
     /// Tells a feature the numbers its edges and faces have now.
@@ -233,20 +195,6 @@ impl State {
             *pick = *item;
         }
         Ok(())
-    }
-
-    /// The bodies a feature was given, by its places among those before it.
-    fn given_bodies(&self, at: usize) -> Vec<Option<Slot>> {
-        let entry = &self.entries[at];
-        let slots = (self.feature_geometry.get(&entry.index))
-            .map(FeatureGeometry::body_slots)
-            .unwrap_or_default();
-        if slots.is_empty() {
-            return Vec::new();
-        }
-        let before = self.slots_before(at);
-        let own: Vec<&Slot> = before.iter().filter(|b| b.0 == entry.component).collect();
-        slots.iter().map(|i| own.get(*i).map(|b| **b)).collect()
     }
 
     /// Takes bodies out of a direct design.
@@ -290,6 +238,29 @@ impl Design {
         Ok(suppressed)
     }
 
+    /// The record of the bodies of features that have none, from before it was kept: they are
+    /// those at their places while nothing is suppressed.
+    pub(crate) fn missing_given(&mut self) -> DesignResult<Vec<Op>> {
+        let missing: Vec<u64> = (self.state.feature_geometry.iter())
+            .filter(|(entry, g)| {
+                !self.state.given_bodies.contains_key(entry) && !g.body_slots().is_empty()
+            })
+            .map(|(entry, _)| *entry)
+            .collect();
+        if missing.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.at_end(|s| {
+            (missing.into_iter())
+                .map(|entry| Op::BodiesGiven {
+                    entry,
+                    bodies: s.bodies_by_place(entry),
+                })
+                .filter(|op| !matches!(op, Op::BodiesGiven { bodies, .. } if bodies.is_empty()))
+                .collect()
+        })
+    }
+
     fn deletable_entries(&self, keys: &[EntryKey]) -> DesignResult<BTreeSet<u64>> {
         let mut picked = BTreeSet::new();
         for key in keys {
@@ -306,16 +277,16 @@ impl Design {
         self.commit("delete", true, vec![Op::SetMarker(to)])
     }
 
-    /// The bodies of the active component as they are before an entry, by what they are.
-    fn bodies_before(&mut self, entry: u64) -> DesignResult<BTreeMap<Slot, BRepBody>> {
+    /// The bodies there are before an entry, by what made them.
+    fn bodies_before(&mut self, entry: u64) -> DesignResult<BTreeMap<Made, BRepBody>> {
         let at = self
             .state
             .pos(entry)
             .ok_or_else(|| DesignError::internal("the feature no longer exists"))?;
         self.move_marker(at)?;
-        let (bodies, owners) = (self.solid_bodies(), self.solid_body_components());
+        let bodies = self.solid_bodies();
         Ok((self.solid_body_keys().into_iter())
-            .map(|(i, k)| ((owners[i].index, k.source, k.ordinal), bodies[i].clone()))
+            .map(|(i, k)| ((k.source, k.ordinal), bodies[i].clone()))
             .collect())
     }
 
@@ -329,67 +300,44 @@ impl Design {
             .count();
         let mut suppressed = self.show_all()?;
         suppressed.retain(|e| !picked.contains(e));
-        // What the features were given.
-        let stay: Vec<(usize, u64)> = (self.state.entries.iter().enumerate())
-            .filter(|(_, e)| !picked.contains(&e.index))
-            .map(|(at, e)| (at, e.index))
-            .collect();
-        let given: Vec<(u64, Vec<Option<Slot>>)> = (stay.iter())
-            .map(|(at, e)| (*e, self.state.given_bodies(*at)))
-            .filter(|(_, bodies)| !bodies.is_empty())
-            .collect();
         // Whatever was made of a changed body, a copy as well, may have changed with it.
         let first = (self.state.entries.iter())
             .position(|e| picked.contains(&e.index))
             .unwrap_or(0);
-        let held: Vec<_> = (given.iter())
-            .filter(|(entry, _)| self.state.pos(*entry).is_some_and(|at| at > first))
-            .map(|(entry, _)| (*entry, self.state.feature_geometry[entry].picks()))
-            .filter(|(_, picks)| !picks.is_empty())
+        let held: Vec<u64> = (self.state.entries.iter().skip(first))
+            .map(|e| e.index)
+            .filter(|e| {
+                !picked.contains(e)
+                    && (self.state.feature_geometry.get(e)).is_some_and(|g| !g.picks().is_empty())
+            })
             .collect();
         let mut shapes = Vec::new();
-        for (entry, picks) in held {
-            let component = (self.state.entry(entry)).map_or(0, |e| e.component);
+        for entry in held {
+            let geometry = &self.state.feature_geometry[&entry];
+            let (picks, slots) = (geometry.picks(), geometry.body_slots());
+            let given = self.state.given(entry);
             let before = self.bodies_before(entry)?;
-            let own: Vec<(&Slot, &BRepBody)> =
-                before.iter().filter(|(s, _)| s.0 == component).collect();
-            // In the order of the component's bodies, as the places count them.
-            let at = self.state.pos(entry).unwrap_or(0);
-            let order: Vec<Slot> = (self.state.slots_before(at).into_iter())
-                .filter(|s| s.0 == component)
-                .collect();
             let picks: Vec<_> = (picks.iter())
-                .map(|(body, edge, item)| {
-                    let slot = *order.get(*body)?;
-                    let shape = own.iter().find(|(s, _)| **s == slot)?.1.clone();
+                .map(|(place, edge, item)| {
+                    let body = given[slots.iter().position(|s| s == place)?]?;
+                    let shape = before.get(&body)?.clone();
                     let count = if *edge {
                         shape.edges().len()
                     } else {
                         shape.faces().len()
                     };
-                    if *item >= count {
-                        return None;
-                    }
-                    Some((slot, shape, *edge, *item))
+                    (*item < count).then_some((body, shape, *edge, *item))
                 })
                 .collect();
             shapes.push((entry, picks));
         }
         self.move_marker(self.state.entries.len())?;
-        let plan = self.state.plan_removal(picked, false);
         // Consumers go before what they consume.
         let doomed: Vec<u64> = (self.state.entries.iter().rev())
             .map(|e| e.index)
             .filter(|i| picked.contains(i))
             .collect();
-        let mut ops = vec![Op::DeleteEntries(doomed)];
-        ops.extend(
-            plan.moved
-                .into_iter()
-                .map(|(entry, places)| Op::SetBodySlots { entry, places }),
-        );
-        self.commit("delete", true, ops)?;
-        self.follow_bodies(&given)?;
+        self.commit("delete", true, vec![Op::DeleteEntries(doomed)])?;
         let mut lost = Vec::new();
         for (entry, picks) in shapes {
             let now = self.bodies_before(entry)?;
@@ -411,39 +359,11 @@ impl Design {
                 self.commit("delete", true, vec![Op::SetPicks { entry, items }])?;
             }
         }
-        self.move_marker(self.state.entries.len())?;
-        self.follow_bodies(&given)?;
         if !suppressed.is_empty() {
             self.commit("delete", true, vec![Op::SetSuppressed(suppressed, true)])?;
         }
         self.move_marker(marker - gone_before)?;
         Ok(lost)
-    }
-
-    /// Checks the places of the bodies features were given against the bodies there are, in
-    /// timeline order, and corrects them.
-    fn follow_bodies(&mut self, given: &[(u64, Vec<Option<Slot>>)]) -> DesignResult<()> {
-        for (entry, bodies) in given {
-            let Some(at) = self.state.pos(*entry) else {
-                continue;
-            };
-            let component = self.state.entries[at].component;
-            let own: Vec<Slot> = (self.state.slots_before(at).into_iter())
-                .filter(|b| b.0 == component)
-                .collect();
-            let old = self.state.feature_geometry[entry].body_slots();
-            let places: Vec<usize> = (bodies.iter().zip(&old))
-                .map(|(b, old)| match b {
-                    Some(b) => own.iter().position(|k| k == b).unwrap_or(GONE),
-                    None => *old,
-                })
-                .collect();
-            if old != places {
-                let entry = *entry;
-                self.commit("delete", true, vec![Op::SetBodySlots { entry, places }])?;
-            }
-        }
-        Ok(())
     }
 
     /// The entries that depend on some, directly or through others, in timeline order: they
@@ -456,8 +376,8 @@ impl Design {
             let picked = self.deletable_entries(keys)?;
             let mut all = picked.clone();
             loop {
-                let plan = self.at_end(|s| s.plan_removal(&all, true))?;
-                all.extend(plan.dependents);
+                let more = self.at_end(|s| s.dependents_of(&all))?;
+                all.extend(more);
                 // Deleted for a try, to see which features miss an edge or a face.
                 self.begin_transaction("delete");
                 let lost = self.delete_and_follow(&all);
@@ -488,7 +408,13 @@ impl Design {
                 return Ok(false);
             }
             self.begin_transaction("delete");
-            if let Err(e) = self.delete_and_follow(&picked) {
+            let recorded = (self.missing_given()).and_then(|ops| {
+                if ops.is_empty() {
+                    return Ok(());
+                }
+                self.commit("delete", true, ops)
+            });
+            if let Err(e) = recorded.and_then(|()| self.delete_and_follow(&picked)) {
                 self.abort_transaction()?;
                 return Err(e);
             }
@@ -511,15 +437,10 @@ impl Design {
                     Some(FeatureGeometry::SplitBody { .. } | FeatureGeometry::PlaneSplit { .. })
                 )
             };
-            s.entries.iter().enumerate().any(|(at, e)| {
-                split(e.index) && {
-                    let before = s.slots_before(at);
-                    let own: Vec<_> = before.iter().filter(|b| b.0 == e.component).collect();
-                    let slots = s.feature_geometry[&e.index].body_slots();
-                    picked.iter().any(|p| p.0 == e.index)
-                        || (slots.iter().filter_map(|i| own.get(*i)))
-                            .any(|b| picked.contains(&(b.1, b.2)))
-                }
+            s.entries.iter().any(|e| {
+                split(e.index)
+                    && (picked.iter().any(|p| p.0 == e.index)
+                        || (s.given(e.index).iter().flatten()).any(|b| picked.contains(b)))
             })
         })
     }
@@ -834,6 +755,36 @@ mod tests {
             d.set_entry_suppressed(key, false).unwrap();
         }
         assert_eq!(volumes(&d), [whole]);
+    }
+
+    #[test]
+    fn a_feature_stays_on_its_body_whatever_is_suppressed_moved_or_deleted() {
+        let (mut d, keys) = boxes(&["2 cm", "3 cm", "4 cm"]);
+        let group = |slot| crate::EdgeGroup {
+            slots: vec![(slot, 0)],
+            size: "2 mm".to_owned(),
+            tangent: false,
+        };
+        // made on the last box while the first is suppressed
+        d.set_entry_suppressed(keys[0], true).unwrap();
+        d.blend_solid_edges(&[group(1)], false, true).unwrap();
+        let round = volumes(&d)[1];
+        assert!(round < 8.0);
+        d.set_entry_suppressed(keys[0], false).unwrap();
+        assert_eq!(volumes(&d), [4.0, 6.0, round]);
+        assert_eq!(d.deletion_dependents(&[keys[1]]).unwrap(), []);
+        d.reorder(keys[2], 0).unwrap();
+        assert_eq!(volumes(&d), [round, 4.0, 6.0]);
+        assert!(d.delete_object(keys[1]).unwrap());
+        assert_eq!(volumes(&d), [round, 4.0]);
+        d.set_entry_suppressed(keys[2], true).unwrap();
+        assert_eq!(volumes(&d), [4.0]);
+        d.set_entry_suppressed(keys[2], false).unwrap();
+        assert_eq!(volumes(&d), [round, 4.0]);
+        for _ in 0..4 {
+            assert!(d.undo().unwrap());
+        }
+        assert_eq!(volumes(&d), [4.0, 6.0, round]);
     }
 
     #[test]
