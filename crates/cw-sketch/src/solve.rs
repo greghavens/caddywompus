@@ -333,13 +333,17 @@ impl Sketch {
         }
     }
 
+    /// Whether the planned geometry meets a constraint: what every solve and every check
+    /// goes by. `None` for a kind that is not checked.
+    pub(crate) fn is_met(&self, plan: &EditPlan, c: &GeometricConstraint) -> Option<bool> {
+        self.constraint_holds(plan, c)
+            .or_else(|| self.contact_holds(plan, c))
+    }
+
     /// Whether the geometry meets a constraint as it is.
     #[cfg(test)]
     pub(crate) fn holds_now(&self, c: &GeometricConstraint) -> bool {
-        let plan = EditPlan::default();
-        self.constraint_holds(&plan, c)
-            .or_else(|| self.contact_holds(&plan, c))
-            == Some(true)
+        self.is_met(&EditPlan::default(), c) == Some(true)
     }
 
     /// Where a point coincident with the entity `id` belongs, given its position `p`: the
@@ -784,10 +788,7 @@ impl Sketch {
         &mut self,
         c: GeometricConstraint,
     ) -> Result<GeometricConstraint, SketchError> {
-        let holds = |plan: &EditPlan| {
-            self.constraint_holds(plan, &c)
-                .or_else(|| self.contact_holds(plan, &c))
-        };
+        let holds = |plan: &EditPlan| self.is_met(plan, &c);
         // A kind that is not checked stays so; one that is has to come out met.
         let checked = holds(&EditPlan::default()).is_some();
         let meets = |plan: &EditPlan| holds(plan).unwrap_or(!checked);
