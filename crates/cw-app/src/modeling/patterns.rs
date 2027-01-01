@@ -3,17 +3,73 @@ use super::{FeatureDialog, PlaceOn, SketchPlane, curve_id, placed_sketches};
 use crate::{shell::Shell, viewport};
 use cw_design::{Design, EntryKey, PatternInput, geometry::BodyPattern};
 
+#[derive(Clone)]
 struct Direction {
     origin: [f64; 3],
     vector: [f64; 3],
     guide: Option<PatternInput>,
 }
 
-pub(super) fn selected_axis(shell: &Shell) -> Option<([f64; 3], [f64; 3])> {
-    Selection::gather(shell, false)
+/// The selected axis: the point, the direction, and the sketch line it is, if one.
+pub(super) fn selected_axis(shell: &Shell) -> Option<cw_design::RevolveAxisInput> {
+    use cw_design::RevolveAxisInput as Axis;
+    Selection::gather(shell)
         .directions
         .first()
+        .map(|d| match d.guide {
+            Some(PatternInput::Line(k, i)) => Axis::Line(k, i),
+            _ => Axis::Fixed(d.origin, d.vector),
+        })
+}
+
+/// The selected axes and directions.
+pub(super) fn selected_axes(shell: &Shell) -> Vec<([f64; 3], [f64; 3])> {
+    Selection::gather(shell)
+        .directions
+        .iter()
         .map(|d| (d.origin, d.vector))
+        .collect()
+}
+
+/// The directions of the inputs `own` of an edited feature, given the ones selected. An
+/// input keeps what it has while its selection is there, or while nothing shows it; what
+/// else is selected goes to the inputs whose selection is gone, then to those nothing
+/// shows. Without an edit the selected ones are the inputs.
+fn assigned(
+    own: &[crate::edit_feature::AxisInput],
+    mut selected: Vec<(crate::selection::Selection, Direction)>,
+) -> Vec<Direction> {
+    let mut out: Vec<Option<Direction>> = Vec::new();
+    for input in own {
+        let shown = input
+            .pick
+            .as_ref()
+            .and_then(|p| selected.iter().position(|(s, _)| s == p))
+            .map(|i| selected.remove(i).1);
+        // One that stands for stored coordinates gives those, and no link to itself.
+        let stored = input.stored.map(|(origin, vector)| Direction {
+            origin,
+            vector,
+            guide: None,
+        });
+        out.push(match (&input.pick, shown) {
+            (_, Some(shown)) => Some(stored.unwrap_or(shown)),
+            (None, None) => stored,
+            (Some(_), None) => None,
+        });
+    }
+    let mut new = selected.into_iter().map(|(_, d)| d);
+    for slot in out.iter_mut().filter(|d| d.is_none()) {
+        *slot = new.next();
+    }
+    for (slot, _) in out.iter_mut().zip(own).filter(|(_, i)| i.pick.is_none()) {
+        if let Some(d) = new.next() {
+            *slot = Some(d);
+        }
+    }
+    out.extend(new.map(Some));
+    // An input without a direction is to be picked: none after it takes its place.
+    out.into_iter().map_while(|d| d).take(2).collect()
 }
 
 #[derive(Default)]
@@ -27,17 +83,17 @@ pub(super) struct Selection {
 }
 impl Selection {
     pub(super) fn capture(shell: &Shell) -> Self {
-        Self::gather(shell, true)
+        let mut picked = Self::gather(shell);
+        picked.features = shell.selected_features();
+        picked
     }
-    fn gather(shell: &Shell, for_pattern: bool) -> Self {
+    fn gather(shell: &Shell) -> Self {
         let Some(doc) = shell.app.documents.active() else {
             return Self::default();
         };
         let design = doc.design();
         let mut picked = Self::default();
-        if for_pattern {
-            picked.features = shell.selected_features();
-        }
+        let mut selected = Vec::new();
         let mut edges = None;
         let mut curves = None;
         for obj in doc.selection.iter() {
@@ -49,19 +105,7 @@ impl Selection {
                 picked.bodies.push(n);
                 continue;
             }
-            if picked.directions.len() >= 2 {
-                continue;
-            }
-            // One that stands for stored coordinates gives those, and no link to itself.
-            if let Some((origin, vector)) = shell.stored_axis(obj) {
-                picked.directions.push(Direction {
-                    origin,
-                    vector,
-                    guide: None,
-                });
-                continue;
-            }
-            if for_pattern && id.starts_with("curve:") {
+            if id.starts_with("curve:") {
                 let ids = curves.get_or_insert_with(|| {
                     let mut ids = std::collections::HashMap::new();
                     for key in placed_sketches(design) {
@@ -76,11 +120,14 @@ impl Selection {
                 if let Some(&(key, i)) = ids.get(id)
                     && let Ok((origin, vector)) = design.sketch_line_axis(key, i)
                 {
-                    picked.directions.push(Direction {
-                        origin,
-                        vector,
-                        guide: Some(PatternInput::Line(key, i)),
-                    });
+                    selected.push((
+                        obj.clone(),
+                        Direction {
+                            origin,
+                            vector,
+                            guide: Some(PatternInput::Line(key, i)),
+                        },
+                    ));
                 }
             } else if id.starts_with("edge:") {
                 use cw_design::construction::{ConstructionEntity, CurveGeometry};
@@ -89,38 +136,31 @@ impl Selection {
                     crate::construction_cmds::body_entity(bodies, id)
                     && let CurveGeometry::Line { start, end } = e.curve
                 {
-                    picked.directions.push(Direction {
-                        origin: start,
-                        vector: std::array::from_fn(|i| end[i] - start[i]),
-                        guide: None,
-                    });
+                    selected.push((
+                        obj.clone(),
+                        Direction {
+                            origin: start,
+                            vector: std::array::from_fn(|i| end[i] - start[i]),
+                            guide: None,
+                        },
+                    ));
                 }
             } else {
                 if let Some(k) = viewport::construction_of(design, &obj.entity)
                     && let Ok(a) = design.construction_axis_geometry(&k)
                 {
-                    picked.directions.push(Direction {
-                        origin: a.origin,
-                        vector: a.direction,
-                        guide: Some(PatternInput::Construction(k)),
-                    });
+                    selected.push((
+                        obj.clone(),
+                        Direction {
+                            origin: a.origin,
+                            vector: a.direction,
+                            guide: Some(PatternInput::Construction(k)),
+                        },
+                    ));
                 }
             }
         }
-        if picked.directions.is_empty() || shell.has_edited_picks() {
-            picked
-                .directions
-                .extend(
-                    shell
-                        .held_axes()
-                        .into_iter()
-                        .map(|(origin, vector)| Direction {
-                            origin,
-                            vector,
-                            guide: None,
-                        }),
-                );
-        }
+        picked.directions = assigned(&shell.axis_inputs(), selected);
         picked.held = shell.held_pattern();
         picked
     }
