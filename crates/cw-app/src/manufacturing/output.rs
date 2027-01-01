@@ -1,5 +1,6 @@
 //! NC program definition and local file destinations.
 use super::{CamDocument, ObjectId};
+use crate::saving::{Ask, Target};
 use cw_cam::params::{EditContext, ParameterValue};
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -79,11 +80,12 @@ pub(super) fn export(
     target: ObjectId,
     post: Option<&Post>,
     save: impl FnOnce(&str) -> Option<PathBuf>,
+    ask: Ask<'_>,
 ) -> Result<String, String> {
     let Some(post) = post else {
         let sheet = cam.setup_sheet_html(target).map_err(|e| e.message)?;
-        let path = save("setup.html").ok_or("save cancelled")?;
-        save_sheet(&path, &sheet).map_err(|e| e.to_string())?;
+        let target = Target::from(save("setup.html").ok_or("save cancelled")?);
+        let ((), path) = target.write(ask, |p| std::fs::write(p, &sheet))?;
         return Ok(path.display().to_string());
     };
     if !post.engine.is_file() || !post.configuration.is_file() {
@@ -99,18 +101,10 @@ pub(super) fn export(
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("1001.nc");
-    let path = save(suggested).ok_or("save cancelled")?;
-    cam.post_nc_program(target, &post.engine, &post.configuration, &path)
-        .map_err(|e| e.message)?;
+    let chosen = Target::from(save(suggested).ok_or("save cancelled")?);
+    let ((), path) = chosen.write(ask, |p| {
+        cam.post_nc_program(target, &post.engine, &post.configuration, p)
+            .map_err(|e| e.message)
+    })?;
     Ok(path.display().to_string())
-}
-
-fn save_sheet(path: &Path, html: &str) -> std::io::Result<()> {
-    use std::io::Write;
-    let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
-    let mut staging = tempfile::NamedTempFile::new_in(dir)?;
-    staging.write_all(html.as_bytes())?;
-    staging.flush()?;
-    staging.persist(path)?;
-    Ok(())
 }
