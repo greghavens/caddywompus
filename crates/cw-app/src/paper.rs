@@ -1670,12 +1670,20 @@ impl Shell {
                         Some(arg.into())
                     };
                     if let Some(path) = target {
-                        let path = if path.extension().is_none() {
-                            path.with_extension(ext)
-                        } else {
-                            path
+                        let target = crate::saving::Target::from(path).renamed(|path| {
+                            if path.extension().is_none() {
+                                path.with_extension(ext)
+                            } else {
+                                path
+                            }
+                        });
+                        let path = target.path.clone();
+                        let mut ask = |files: &[std::path::PathBuf]| {
+                            arg.is_empty() && crate::saving::confirm(files)
                         };
-                        let outcome = export(drawing, &path);
+                        let outcome = target
+                            .write(&mut ask, |p| export(drawing, p))
+                            .map_err(AppError::failed);
                         if self.report_result("Export", outcome).is_some() {
                             self.status = format!("Exported {}", path.display());
                         }
