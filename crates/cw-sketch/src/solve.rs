@@ -788,6 +788,9 @@ impl Sketch {
             self.constraint_holds(plan, &c)
                 .or_else(|| self.contact_holds(plan, &c))
         };
+        // A kind that is not checked stays so; one that is has to come out met.
+        let checked = holds(&EditPlan::default()).is_some();
+        let meets = |plan: &EditPlan| holds(plan).unwrap_or(!checked);
         // The second entity moves; the first one does where the second is held.
         let solve = |moves: &GeometricConstraint| {
             let mut plan = EditPlan::default();
@@ -795,7 +798,7 @@ impl Sketch {
                 self.plan_satisfy(&mut plan, moves)?;
                 self.reattach(&mut plan, None)?;
             }
-            if holds(&plan) == Some(false) {
+            if !meets(&plan) {
                 return Err(conflict());
             }
             self.verify_plan(&plan, Some(&c), None)?;
@@ -814,7 +817,7 @@ impl Sketch {
                 Some(moves) => solve(moves),
                 None => self.plan_least_move(&c).and_then(|plan| {
                     self.verify_plan(&plan, Some(&c), None)?;
-                    if holds(&plan) == Some(false) {
+                    if !meets(&plan) {
                         return Err(conflict());
                     }
                     Ok(plan)
