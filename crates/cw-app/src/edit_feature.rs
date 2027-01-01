@@ -46,6 +46,10 @@ pub(crate) struct EditSession {
     axes: Vec<([f64; 3], [f64; 3])>,
     /// A point input stored by its coordinates.
     point: Option<[f64; 3]>,
+    /// The selection the dialog was filled with.
+    picks: Vec<Selection>,
+    /// The fields a body dialog was filled with.
+    body_dialog: Option<BodyDialog>,
     /// The pattern's options and left-out copies the dialog does not show.
     pattern: Option<(BodyPattern, Vec<usize>)>,
 }
@@ -169,6 +173,8 @@ impl EditSession {
             plane: None,
             axes: Vec::new(),
             point: None,
+            picks: Vec::new(),
+            body_dialog: None,
             pattern: None,
         }
     }
@@ -331,6 +337,10 @@ impl Shell {
         if let Some(doc) = self.app.documents.active_mut() {
             for pick in picks {
                 doc.selection.add(pick);
+            }
+            if let Some(session) = self.feature_edit.as_mut() {
+                session.picks = doc.selection.iter().cloned().collect();
+                session.body_dialog.clone_from(&self.body_dialog);
             }
         }
         Ok(())
@@ -640,6 +650,11 @@ impl Shell {
             } => {
                 let unit = crate::grid_dialogs::active_unit(self).unit();
                 let (kind, distance, angle, axis) = crate::body_cmds::move_fields(matrix, unit);
+                // The fields turn about an axis or shift, not both.
+                let along = axis.map_or(0.0, |(_, d)| dot(d, [matrix[3], matrix[7], matrix[11]]));
+                if along.abs() > 1e-9 {
+                    return Err("the dialog cannot show a turn with a shift along its axis".into());
+                }
                 self.body_dialog = Some(BodyDialog::Move {
                     kind,
                     distance,
@@ -888,11 +903,31 @@ impl Shell {
         self.edit_session()?.pattern.clone()
     }
 
-    /// The roles of the parameters the dialog of the edited feature does not show.
-    pub(crate) fn kept_roles(&self) -> Vec<String> {
-        self.edit_session()
-            .map(|s| s.keep.clone())
-            .unwrap_or_default()
+    /// Whether a body dialog and its selection are as Edit Feature filled them: OK then
+    /// leaves the feature as it is, which the fields may show only to rounding.
+    pub(crate) fn is_untouched(&self, dialog: &BodyDialog) -> bool {
+        self.edit_session().is_some_and(|s| {
+            s.body_dialog.as_ref() == Some(dialog)
+                && self
+                    .app
+                    .documents
+                    .active()
+                    .is_some_and(|d| d.selection.iter().eq(s.picks.iter()))
+        })
+    }
+
+    /// The roles of the parameters the dialog of the edited feature does not show, for the
+    /// dialog's OK. The feature also keeps the points, planes and directions it was given
+    /// unless others were selected: the selection shows where they are now.
+    pub(crate) fn kept_roles(&mut self) -> Vec<String> {
+        let Some(session) = self.edit_session().cloned() else {
+            return Vec::new();
+        };
+        if let Some(doc) = self.app.documents.active_mut() {
+            let same = doc.selection.iter().eq(session.picks.iter());
+            doc.design_mut().keep_feature_places(same);
+        }
+        session.keep
     }
 
     /// A feature dialog's title: its command's, or Edit Feature.
@@ -1656,6 +1691,142 @@ mod tests {
         assert!(close(picks[0].point.unwrap(), [along * x, along * y, 0.5]));
         ok(&mut ui).unwrap();
         assert!((now(&mut ui) - taken).abs() < 1e-6);
+    }
+
+    /// Runs Edit Feature, changes the dialog and accepts it.
+    fn edited(ui: &mut Shell, entry: EntryKey, change: impl FnOnce(&mut Shell)) {
+        run(ui, "EditFeatureCommand", &timeline_entity_id(entry));
+        assert!(ui.feature_edit.is_some(), "{}", ui.status);
+        change(ui);
+        ok(ui).unwrap();
+    }
+
+    #[test]
+    fn a_hole_keeps_its_place_when_only_its_depth_changes() {
+        use cw_design::sketch_geometry::SketchItem;
+        let mut ui = shell();
+        let d = design(&mut ui);
+        let k = d.add_sketch_on_frame(None, SketchPlane::XY).unwrap();
+        d.add_sketch_closed_polyline(k, &[[0., 0.], [5., 0.], [-1., 5.]])
+            .unwrap();
+        d.add_extrude_simple(k, 0, "10 mm", 3).unwrap();
+        let meshes = ui.body_meshes();
+        let side = meshes
+            .faces
+            .iter()
+            .find(|f| f.plane.is_some_and(|(_, n)| n.y < -0.9))
+            .unwrap();
+        let mut pick = face_pick(side.body, side.face);
+        pick.point = Some([1.5, 0., 0.5]);
+        select(&mut ui, [pick]);
+        run(&mut ui, "FusionHoleCommand", "");
+        if let Some(FeatureDialog::Hole { diameter, depth }) = ui.feature_dialog.as_mut() {
+            (*diameter, *depth) = ("1 mm".to_owned(), "1 mm".to_owned());
+        }
+        ok(&mut ui).unwrap();
+        let hole = *design(&mut ui).entries().last().unwrap();
+        let place = |ui: &mut Shell| match design(ui).feature_geometry(hole).unwrap() {
+            Some(FeatureGeometry::Hole {
+                point,
+                direction,
+                face,
+            }) => (point, direction, face),
+            other => panic!("{other:?}"),
+        };
+        let first = place(&mut ui);
+        let turn = |ui: &mut Shell, from: [f64; 2], to: [f64; 2]| {
+            let d = design(ui);
+            d.edit_sketch_entry(k).unwrap();
+            let corner = SketchItem::Point(SketchPointRef::End(0));
+            assert!(d.drag_sketch_item(k, corner, from, to).unwrap());
+            d.finish_sketch().unwrap();
+        };
+        turn(&mut ui, [5., 0.], [1.71, 4.7]);
+        edited(&mut ui, hole, |ui| {
+            if let Some(FeatureDialog::Hole { depth, .. }) = ui.feature_dialog.as_mut() {
+                *depth = "2 mm".to_owned();
+            }
+        });
+        assert_eq!(place(&mut ui), first);
+        let depths = design(&mut ui).feature_expressions(hole);
+        assert!(depths.iter().any(|(_, e)| e == "2 mm"), "{depths:?}");
+        turn(&mut ui, [1.71, 4.7], [5., 0.]);
+        // The opening is back at 15 mm: the rim lies about it.
+        let rim = |ui: &mut Shell| {
+            let bodies = design(ui).solid_bodies();
+            let topo = bodies[0].topology();
+            let on: Vec<f64> = bodies[0]
+                .vertices()
+                .into_iter()
+                .filter_map(|v| topo.vertex(v))
+                .map(|v| v.point)
+                .filter(|p| p.y.abs() < 1e-9 && p.z > 0.1 && p.z < 0.9)
+                .map(|p| p.x)
+                .collect();
+            assert!(!on.is_empty());
+            on.iter().sum::<f64>() / on.len() as f64
+        };
+        assert!((rim(&mut ui) - 1.5).abs() < 0.051, "{}", rim(&mut ui));
+        // Another place on the face is taken.
+        edited(&mut ui, hole, |ui| {
+            let mut pick = face_pick(side.body, side.face);
+            pick.point = Some([3., 0., 0.5]);
+            select(ui, [pick]);
+        });
+        assert!(close(place(&mut ui).0, [3., 0., 0.5]));
+    }
+
+    #[test]
+    fn dialogs_keep_the_places_they_were_given() {
+        let mut ui = shell();
+        block(&mut ui);
+        // Values a selection gives back only to rounding: each a hair off what is there.
+        let hair = 4e-10;
+        let d = design(&mut ui);
+        let tilt = {
+            let (s, c) = 0.3_f64.sin_cos();
+            [
+                c, -s, 0., 0.3, s, c, 0., 0.7, 0., 0., 1., 0., 0., 0., 0., 1.,
+            ]
+        };
+        let made = [
+            d.add_scale_bodies(&[0], [2., 2., hair], "1.5").unwrap(),
+            d.add_mirror(&[d.entries()[1]], [0., 0., hair], [0., 0., 1.])
+                .unwrap(),
+            d.add_split_body(0, [0., 0., 0.4 + hair], [0., 0., 1.])
+                .unwrap(),
+            d.add_move_bodies(&[0], tilt, false).unwrap(),
+            d.add_primitive(
+                PrimitiveShape::Box,
+                SketchPlane {
+                    origin: [9., 9., hair],
+                    ..SketchPlane::XY
+                },
+                &["1 cm", "2 cm", "3 cm"],
+                3,
+            )
+            .unwrap(),
+        ];
+        for key in made {
+            let before = design(&mut ui).feature_geometry(key).unwrap();
+            edited(&mut ui, key, |ui| {
+                if let Some(FeatureDialog::Primitive { values, .. }) = ui.feature_dialog.as_mut() {
+                    values[0] = "2 cm".to_owned();
+                }
+                if let Some(BodyDialog::Scale { factor }) = ui.body_dialog.as_mut() {
+                    *factor = "1.25".to_owned();
+                }
+            });
+            assert_eq!(design(&mut ui).feature_geometry(key).unwrap(), before);
+        }
+        // A turn with a shift along its axis is not in the fields: it is not lost to them.
+        let mut screw = tilt;
+        screw[11] = 0.1;
+        let key = design(&mut ui).add_move_bodies(&[0], screw, false).unwrap();
+        let before = design(&mut ui).feature_geometry(key).unwrap();
+        run(&mut ui, "EditFeatureCommand", &timeline_entity_id(key));
+        assert!(ui.feature_edit.is_none() && ui.status.contains("shift along its axis"));
+        assert_eq!(design(&mut ui).feature_geometry(key).unwrap(), before);
     }
 
     #[test]
