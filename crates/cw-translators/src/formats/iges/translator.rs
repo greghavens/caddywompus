@@ -144,7 +144,7 @@ mod tests {
     use crate::atf::model::{AtfData, AtfNode, RenderStyle, Rgba};
     use crate::atf::processor::{HostProductInfo, TranslationProcessor};
     use crate::atf::settings::TessellationSettings;
-    use crate::formats::iges::file::{Entity, Param, parse};
+    use crate::formats::iges::file::{Entity, IgesFile, Param, parse};
     use crate::tess::{mesh_volume, tessellate_body};
     use crate::units::AtfUnit;
     use cw_brep::{BRepBody, OrientedBoundingBox3D, TemporaryBRepManager};
@@ -308,48 +308,475 @@ mod tests {
         assert!(lost.iter().any(|m| m.contains("type 128")), "{lost:?}");
     }
 
-    /// Every count, index, flag and pointer of the entities a file is made of, changed to a
-    /// value that is none, costs the entity; so does a missing last value.
-    #[test]
-    fn no_count_or_pointer_that_cannot_be_read_becomes_zero() {
-        use super::super::read::{Use, flaw, uses};
-        for solids in [true, false] {
-            let mut u = universe(AtfUnit::Millimeter, solids);
-            let mut o = IgesConsumerOptions::default();
-            for kind in [143, 144] {
-                if !solids {
-                    o.sheet_face_type = kind;
+    /// Files that each use one type of entity, written out in full: the file, the entity's
+    /// place in it, and the values (from 0) nothing is defined without.
+    #[allow(clippy::too_many_lines)]
+    fn one_of_each() -> Vec<(String, IgesFile, usize, Vec<usize>)> {
+        use super::super::read::{Kind, fields};
+        struct Made(Vec<Entity>);
+        impl Made {
+            fn add(&mut self, kind: i64, form: i64, params: Vec<Param>) -> Param {
+                let mut e = Entity::new(kind, form, params);
+                e.status.subordinate = 1;
+                self.0.push(e);
+                Param::Ptr(self.0.len() - 1)
+            }
+            fn reals(&mut self, kind: i64, form: i64, v: &[f64]) -> Param {
+                self.add(kind, form, reals(v))
+            }
+        }
+        fn reals(v: &[f64]) -> Vec<Param> {
+            v.iter().map(|x| Param::Real(*x)).collect()
+        }
+        fn ints(v: &[i64]) -> Vec<Param> {
+            v.iter().map(|x| Param::Int(*x)).collect()
+        }
+        let mut m = Made(Vec::new());
+        let line = |m: &mut Made, a: [f64; 3], b: [f64; 3]| m.reals(110, 0, &[a, b].concat());
+        let corners = [[0., 0., 0.], [1., 0., 0.], [1., 1., 0.], [0., 1., 0.]];
+        let sides: Vec<Param> = (0..4)
+            .map(|k| line(&mut m, corners[k], corners[(k + 1) % 4]))
+            .collect();
+        let square = m.add(102, 0, [ints(&[4]), sides.clone()].concat());
+        let within = [
+            [0.2, 0.2, 0.],
+            [0.2, 0.8, 0.],
+            [0.8, 0.8, 0.],
+            [0.8, 0.2, 0.],
+        ];
+        let hole: Vec<Param> = (0..4)
+            .map(|k| line(&mut m, within[k], within[(k + 1) % 4]))
+            .collect();
+        let hole = m.add(102, 0, [ints(&[4]), hole].concat());
+        let axis = line(&mut m, [0., 0., 0.], [0., 0., 1.]);
+        let beside = line(&mut m, [1., 0., 0.], [1., 0., 1.]);
+        let top = line(&mut m, [0., 1., 0.], [1., 1., 1.]);
+        let origin = m.reals(116, 0, &[0., 0., 0.]);
+        let up = m.reals(123, 0, &[0., 0., 1.]);
+        let along = m.reals(123, 0, &[1., 0., 0.]);
+        let patch = [
+            ints(&[1, 1, 1, 1, 0, 0, 1, 0, 0]),
+            reals(&[0., 0., 1., 1., 0., 0., 1., 1., 1., 1., 1., 1.]),
+            reals(&[0., 0., 0., 1., 0., 0., 0., 1., 0., 1., 1., 0.]),
+        ]
+        .concat();
+        let sheet = m.add(128, 0, patch.clone());
+        let bound = |m: &mut Made, c: &Param| {
+            let (s, c) = (sheet.clone(), c.clone());
+            let p = vec![Param::Int(1), s, Param::Int(0), c, Param::Int(2)];
+            m.add(142, 0, p)
+        };
+        let (outer, inner) = (bound(&mut m, &square), bound(&mut m, &hole));
+        let mut ring = vec![Param::Int(0), Param::Int(1), sheet.clone(), Param::Int(4)];
+        for side in &sides {
+            ring.extend([side.clone(), Param::Int(1), Param::Int(0)]);
+        }
+        let boundary = m.add(141, 0, ring.clone());
+        let words = vec![Param::Int(3)];
+        let note = [
+            ints(&[1]),
+            words,
+            reals(&[1., 1.]),
+            ints(&[1]),
+            reals(&[1.5, 0.]),
+            ints(&[0, 0]),
+            reals(&[0., 0., 0.]),
+            vec![Param::Str("abc".into())],
+        ]
+        .concat();
+        let noted = m.add(212, 0, note.clone());
+        let arrow = [ints(&[1]), reals(&[0.1, 0.1, 0., 0., 0., 1., 1.])].concat();
+        let leader = m.add(214, 2, arrow.clone());
+        let part = [
+            ints(&[0]),
+            vec![Param::Str("part".into())],
+            ints(&[1]),
+            vec![sides[0].clone()],
+        ]
+        .concat();
+        let figure = m.add(308, 0, part.clone());
+
+        // The plane x = u, y = v of one parametric patch.
+        let mut power = vec![0.0; 48];
+        (power[1], power[20]) = (1.0, 1.0);
+        let c = |p: &Param| p.clone();
+        let of = |p: &[&Param], v: &[f64]| -> Vec<Param> {
+            p.iter().map(|p| (*p).clone()).chain(reals(v)).collect()
+        };
+        let none = Vec::new;
+        let mut list: Vec<(i64, i64, Vec<Param>, Vec<usize>)> = vec![
+            (100, 0, reals(&[0., 0., 0., 1., 0., 0., 1.]), none()),
+            (
+                102,
+                0,
+                [ints(&[2]), sides[..2].to_vec()].concat(),
+                vec![0, 1, 2],
+            ),
+            (
+                104,
+                1,
+                reals(&[1., 0., 4., 0., 0., -1., 0., 1., 0., 0., 0.5]),
+                none(),
+            ),
+            (
+                106,
+                11,
+                [ints(&[1, 2]), reals(&[3., 0., 0., 1., 1.])].concat(),
+                vec![0, 1],
+            ),
+            (
+                106,
+                12,
+                [ints(&[2, 2]), reals(&[0., 0., 0., 1., 1., 1.])].concat(),
+                vec![0, 1],
+            ),
+            (
+                106,
+                13,
+                [ints(&[3, 2]), reals(&[1.; 6]), reals(&[2.; 6])].concat(),
+                vec![0, 1],
+            ),
+            (
+                106,
+                63,
+                [ints(&[1, 3]), reals(&[0., 0., 0., 1., 0., 1., 1.])].concat(),
+                vec![0, 1],
+            ),
+            (
+                108,
+                1,
+                [reals(&[0., 0., 1., 0.]), vec![c(&square)]].concat(),
+                none(),
+            ),
+            (110, 0, reals(&[0., 0., 0., 1., 2., 3.]), none()),
+            (
+                112,
+                0,
+                [
+                    ints(&[3, 1, 3, 1]),
+                    reals(&[0., 1.]),
+                    reals(&[0., 1.]),
+                    reals(&[0.; 10]),
+                ]
+                .concat(),
+                vec![3, 4, 5],
+            ),
+            (
+                114,
+                0,
+                [ints(&[1, 1, 1, 1]), reals(&[0., 1., 0., 1.]), reals(&power)].concat(),
+                (2..8).collect(),
+            ),
+            (116, 0, reals(&[1., 2., 3.]), none()),
+            (
+                118,
+                1,
+                [vec![c(&sides[0]), c(&top)], ints(&[0, 0])].concat(),
+                vec![0, 1],
+            ),
+            (120, 0, of(&[&axis, &beside], &[0., 3.]), vec![0, 1]),
+            (122, 0, of(&[&sides[0]], &[0., 0., 1.]), vec![0]),
+            (125, 0, reals(&[1., 2.]), none()),
+            (
+                126,
+                0,
+                [
+                    ints(&[1, 1, 0, 0, 1, 0]),
+                    reals(&[0., 0., 1., 1., 1., 1., 0., 0., 0., 1., 0., 0.]),
+                ]
+                .concat(),
+                [0, 1].into_iter().chain(6..18).collect(),
+            ),
+            (128, 0, patch, (0..4).chain(9..33).collect()),
+            (
+                130,
+                0,
+                [
+                    vec![c(&sides[0])],
+                    ints(&[1, 0, 0, 0]),
+                    reals(&[1., 0., 0., 0., 0., 0., 1.]),
+                ]
+                .concat(),
+                vec![0],
+            ),
+            (
+                140,
+                0,
+                [reals(&[0., 0., 1., 1.]), vec![c(&sheet)]].concat(),
+                vec![4],
+            ),
+            (141, 0, ring, vec![2, 3]),
+            (
+                142,
+                0,
+                vec![
+                    Param::Int(1),
+                    c(&sheet),
+                    Param::Int(0),
+                    c(&square),
+                    Param::Int(2),
+                ],
+                none(),
+            ),
+            (
+                143,
+                0,
+                vec![Param::Int(0), c(&sheet), Param::Int(1), c(&boundary)],
+                vec![1, 2, 3],
+            ),
+            (
+                144,
+                0,
+                vec![
+                    c(&sheet),
+                    Param::Int(1),
+                    Param::Int(1),
+                    c(&outer),
+                    c(&inner),
+                ],
+                vec![0, 2, 3, 4],
+            ),
+            (190, 0, of(&[&origin, &up], &[]), vec![0, 1]),
+            (190, 1, of(&[&origin, &up, &along], &[]), vec![0, 1, 2]),
+            (192, 0, of(&[&origin, &up], &[1.]), vec![0, 1]),
+            (192, 1, of(&[&origin, &up], &[1.]), vec![0, 1, 3]),
+            (194, 0, of(&[&origin, &up], &[1., 30.]), vec![0, 1]),
+            (194, 1, of(&[&origin, &up], &[1., 30.]), vec![0, 1, 4]),
+            (196, 0, of(&[&origin], &[1.]), vec![0]),
+            (196, 1, of(&[&origin], &[1.]), vec![0, 2, 3]),
+            (198, 0, of(&[&origin, &up], &[3., 1.]), vec![0, 1]),
+            (198, 1, of(&[&origin, &up], &[3., 1.]), vec![0, 1, 4]),
+            (
+                202,
+                0,
+                [
+                    of(&[&noted], &[0., 0., 0., 0., 1.]),
+                    of(&[&leader, &leader], &[]),
+                ]
+                .concat(),
+                none(),
+            ),
+            (206, 0, of(&[&noted, &leader], &[0., 0., 0.]), none()),
+            (210, 0, vec![c(&noted), Param::Int(1), c(&leader)], vec![1]),
+            (212, 0, note, vec![0]),
+            (214, 2, arrow, vec![0]),
+            (
+                216,
+                0,
+                vec![
+                    c(&noted),
+                    c(&leader),
+                    c(&leader),
+                    Param::Int(0),
+                    Param::Int(0),
+                ],
+                none(),
+            ),
+            (222, 0, of(&[&noted, &leader], &[0., 0.]), none()),
+            (222, 1, of(&[&noted, &leader], &[0., 0., 0.]), none()),
+            (308, 0, part, vec![2, 3]),
+            (
+                402,
+                7,
+                [ints(&[2]), sides[..2].to_vec()].concat(),
+                vec![0, 1, 2],
+            ),
+            (
+                408,
+                0,
+                [vec![c(&figure)], reals(&[1., 2., 3., 1.])].concat(),
+                vec![0],
+            ),
+        ];
+        // The reference directions come after the radii.
+        for (kind, form, params, _) in &mut list {
+            match (*kind, *form) {
+                (192 | 194 | 198, 1) => params.push(along.clone()),
+                (196, 1) => params.extend([up.clone(), along.clone()]),
+                (202, 0) => {
+                    let leaders = params.split_off(6);
+                    params.truncate(1);
+                    params.extend(ints(&[0, 0]));
+                    params.extend(reals(&[0., 0., 1.]));
+                    params.extend(leaders);
                 }
-                let (f, _) = parse(write_with(&u, &o).as_bytes()).unwrap();
-                let count = f.entities.len();
-                for e in &f.entities {
-                    assert_eq!(flaw(e, count), None, "{e:?}");
-                    let Some(uses) = uses(e).unwrap() else {
-                        continue;
-                    };
-                    for (k, of) in uses.iter().enumerate() {
-                        let wrong: &[Param] = match of {
-                            Use::Text => &[],
-                            Use::Real => &[Param::Str("x".into())],
-                            Use::Int => &[Param::Real(1.5), Param::Str("x".into())],
-                            Use::Entity | Use::Member => {
-                                &[Param::Real(1.5), Param::Int(2), Param::Int(999_999)]
-                            }
-                        };
-                        for w in wrong {
-                            let mut bad = e.clone();
-                            bad.params[k] = w.clone();
-                            assert!(flaw(&bad, count).is_some(), "{} {k} {w:?}", e.kind);
+                (206, 0) => params.insert(2, Param::Int(0)),
+                (222, 1) => params[4] = Param::Int(0),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for (kind, form, params, needs) in list {
+            let mut entities = m.0.clone();
+            let mut at = entities.len();
+            entities.push(Entity::new(kind, form, params));
+            // A definition and a boundary are read through what uses them.
+            let user = match kind {
+                141 => Some((143, vec![c(&sheet)])),
+                142 => Some((144, vec![c(&sheet)])),
+                308 => Some((408, vec![])),
+                _ => None,
+            };
+            if let Some((kind, _)) = user {
+                entities[at].status.subordinate = 1;
+                let this = Param::Ptr(at);
+                let params = match kind {
+                    143 => vec![Param::Int(0), c(&sheet), Param::Int(1), this],
+                    144 => vec![c(&sheet), Param::Int(1), Param::Int(0), this],
+                    _ => [vec![this], reals(&[0., 0., 0., 1.])].concat(),
+                };
+                entities.push(Entity::new(kind, 0, params));
+            }
+            // Something that can always be read stands beside it.
+            entities.push(Entity::new(116, 0, reals(&[9., 9., 9.])));
+            let f = IgesFile {
+                entities,
+                ..IgesFile::default()
+            };
+            let (f, _) = parse(f.write().as_bytes()).unwrap();
+            at = at.min(f.entities.len());
+            out.push((format!("{kind} form {form}"), f, at, needs));
+        }
+        // A matrix, and the entities of a solid: of each type the first.
+        let mut entities = vec![
+            Entity::new(110, 0, reals(&[0., 0., 0., 1., 0., 0.])),
+            Entity::new(
+                124,
+                0,
+                reals(&[0., -1., 0., 5., 1., 0., 0., 6., 0., 0., 1., 7.]),
+            ),
+            Entity::new(116, 0, reals(&[9., 9., 9.])),
+        ];
+        entities[0].transform = Some(1);
+        let f = IgesFile {
+            entities,
+            ..IgesFile::default()
+        };
+        out.push(("124".into(), f, 1, Vec::new()));
+        let mut u = Universe::new("Box", Some(AtfUnit::Millimeter), false);
+        let root = u.root();
+        let body = Box::new(bodies().remove(0).1);
+        u.add_child(
+            root,
+            AtfNode::new("Box", AtfData::Brep { body, solid: true }),
+        );
+        let (mut f, _) = parse(write_with(&u, &IgesConsumerOptions::default()).as_bytes()).unwrap();
+        f.entities.push(Entity::new(116, 0, reals(&[9., 9., 9.])));
+        for kind in [186, 502, 504, 508, 510, 514] {
+            let at = f.entities.iter().position(|e| e.kind == kind).unwrap();
+            let e = &f.entities[at];
+            let needs = (0..fields(e).unwrap().unwrap().len())
+                .filter(|&k| match kind {
+                    186 | 502 => k == 0,
+                    504 => true,
+                    508 => k == 0 || matches!((k - 1) % 5, 1 | 2),
+                    510 => k != 2,
+                    _ => k == 0 || k % 2 == 1,
+                })
+                .collect();
+            out.push((kind.to_string(), f.clone(), at, needs));
+        }
+        for (name, f, at, needs) in &out {
+            let all = fields(&f.entities[*at]).unwrap().unwrap();
+            let named: Vec<usize> = (0..all.len())
+                .filter(|&k| all[k].kind != Kind::Text && all[k].blank.is_none())
+                .collect();
+            // The count of holes is needed here because there is one.
+            let needs: Vec<usize> = needs
+                .iter()
+                .copied()
+                .filter(|&k| !name.starts_with("144") || k != 2)
+                .collect();
+            assert_eq!(named, needs, "{name}");
+        }
+        out
+    }
+
+    /// Every value of every type of entity, left blank, left out with all that follow it,
+    /// and made unreadable. What has a default is read as if it were written out; what
+    /// nothing is defined without, and what cannot be read, is reported as lost.
+    #[test]
+    fn blank_and_missing_values_take_their_defaults_and_unreadable_ones_are_lost() {
+        use super::super::read::{Kind, fields};
+        let run = |f: &IgesFile| {
+            let mut ev = EventManager::default();
+            let options = IgesProducerOptions::default();
+            let back = read(f.write().as_bytes(), "t", &options, &mut ev);
+            let lost: Vec<String> = ev
+                .events()
+                .iter()
+                .filter(|e| e.severity == Severity::Error)
+                .map(|e| e.message.clone())
+                .collect();
+            (back.map_err(|e| e.detail), lost)
+        };
+        for (name, f, at, needs) in one_of_each() {
+            let whole = run(&f);
+            let bare = ["190", "192", "194"].iter().any(|k| name.starts_with(k));
+            assert!(bare || whole.1.is_empty(), "{name}: {:?}", whole.1);
+            let of = fields(&f.entities[at]).unwrap().unwrap();
+            let named = format!("entity {} (type {})", 2 * at + 1, f.entities[at].kind);
+            let with = |change: &dyn Fn(&mut Vec<Param>)| {
+                let mut f = f.clone();
+                change(&mut f.entities[at].params);
+                run(&f)
+            };
+            let standing = |k: usize| match (of[k].kind, of[k].blank.unwrap_or(0.0)) {
+                (Kind::Real, v) => Param::Real(v),
+                (Kind::Text, _) => Param::Null,
+                #[allow(clippy::cast_possible_truncation)]
+                (_, v) => Param::Int(v as i64),
+            };
+            for k in 0..of.len() {
+                let text = of[k].kind == Kind::Text;
+                // A long list repeats its first members.
+                if k > 8 && k + 2 < of.len() {
+                    continue;
+                }
+                if !text {
+                    {
+                        let wrong = "1.2.3";
+                        let (_, lost) = with(&|p| p[k] = Param::Str(wrong.into()));
+                        assert!(
+                            lost.iter().any(|m| m.starts_with(&named)),
+                            "{name} {k}: {lost:?}"
+                        );
+                    }
+                }
+                let blank = with(&|p| p[k] = Param::Null);
+                if needs.contains(&k) {
+                    assert!(
+                        blank.1.iter().any(|m| m.starts_with(&named)),
+                        "{name} {k}: {:?}",
+                        blank.1
+                    );
+                } else {
+                    let said = with(&|p| p[k] = standing(k));
+                    assert_eq!(blank, said, "{name} {k}");
+                }
+                let short = with(&|p| p.truncate(k));
+                // A trimmed surface that ends after its surface is the whole of it.
+                let untrimmed = name.starts_with("144") && k == 1;
+                let stands =
+                    untrimmed || (k..of.len()).all(|j| of[j].may_end && !needs.contains(&j));
+                if stands {
+                    let said = with(&|p| {
+                        p.truncate(k);
+                        if untrimmed {
+                            p.extend([0, 0, 0].map(Param::Int));
+                        } else {
+                            p.extend((k..of.len()).map(standing));
                         }
-                    }
-                    if !uses.is_empty() {
-                        let mut short = e.clone();
-                        short.params.truncate(uses.len() - 1);
-                        assert!(flaw(&short, count).is_some(), "{}", e.kind);
-                    }
+                    });
+                    assert_eq!(short, said, "{name} from {k}");
+                } else {
+                    assert!(
+                        short.1.iter().any(|m| m.starts_with(&named)),
+                        "{name} from {k}: {:?}",
+                        short.1
+                    );
                 }
             }
-            u.file.length_unit = Some(AtfUnit::Inch);
         }
     }
 
