@@ -305,7 +305,124 @@ mod tests {
             .map(|e| e.message.as_str())
             .collect();
         assert!(lost.iter().any(|m| m.contains("type 158")), "{lost:?}");
-        assert!(lost.iter().any(|m| m.contains("entity 128")), "{lost:?}");
+        assert!(lost.iter().any(|m| m.contains("type 128")), "{lost:?}");
+    }
+
+    /// Every count, index, flag and pointer of the entities a file is made of, changed to a
+    /// value that is none, costs the entity; so does a missing last value.
+    #[test]
+    fn no_count_or_pointer_that_cannot_be_read_becomes_zero() {
+        use super::super::read::{Use, flaw, uses};
+        for solids in [true, false] {
+            let mut u = universe(AtfUnit::Millimeter, solids);
+            let mut o = IgesConsumerOptions::default();
+            for kind in [143, 144] {
+                if !solids {
+                    o.sheet_face_type = kind;
+                }
+                let (f, _) = parse(write_with(&u, &o).as_bytes()).unwrap();
+                let count = f.entities.len();
+                for e in &f.entities {
+                    assert_eq!(flaw(e, count), None, "{e:?}");
+                    let Some(uses) = uses(e).unwrap() else {
+                        continue;
+                    };
+                    for (k, of) in uses.iter().enumerate() {
+                        let wrong: &[Param] = match of {
+                            Use::Text => &[],
+                            Use::Real => &[Param::Str("x".into())],
+                            Use::Int => &[Param::Real(1.5), Param::Str("x".into())],
+                            Use::Entity | Use::Member => {
+                                &[Param::Real(1.5), Param::Int(2), Param::Int(999_999)]
+                            }
+                        };
+                        for w in wrong {
+                            let mut bad = e.clone();
+                            bad.params[k] = w.clone();
+                            assert!(flaw(&bad, count).is_some(), "{} {k} {w:?}", e.kind);
+                        }
+                    }
+                    if !uses.is_empty() {
+                        let mut short = e.clone();
+                        short.params.truncate(uses.len() - 1);
+                        assert!(flaw(&short, count).is_some(), "{}", e.kind);
+                    }
+                }
+            }
+            u.file.length_unit = Some(AtfUnit::Inch);
+        }
+    }
+
+    /// A trimmed sheet whose number of holes is 1.5 is lost, not read without its hole.
+    #[test]
+    fn a_fractional_boundary_count_does_not_fill_a_hole() {
+        let point = |x: f64, y: f64| [x, y, 0.0].map(Param::Real);
+        let line = |a: [f64; 2], b: [f64; 2]| {
+            Entity::new(110, 0, [point(a[0], a[1]), point(b[0], b[1])].concat())
+        };
+        let mut entities = vec![Entity::new(
+            108,
+            0,
+            [0.0, 0.0, 1.0, 0.0, 0.0].map(Param::Real).to_vec(),
+        )];
+        let mut boundary = |s: f64| {
+            let first = entities.len();
+            // A hole, of negative size here, runs the other way round.
+            let t = s.abs();
+            let c = [[-t, -s], [t, -s], [t, s], [-t, s]];
+            for k in 0..4 {
+                entities.push(line(c[k], c[(k + 1) % 4]));
+            }
+            let mut members = vec![Param::Int(4)];
+            members.extend((first..first + 4).map(Param::Ptr));
+            entities.push(Entity::new(102, 0, members));
+            let curve = entities.len() - 1;
+            entities.push(Entity::new(
+                142,
+                0,
+                vec![
+                    Param::Int(1),
+                    Param::Ptr(0),
+                    Param::Int(0),
+                    Param::Ptr(curve),
+                    Param::Int(2),
+                ],
+            ));
+            entities.len() - 1
+        };
+        let (outer, inner) = (boundary(10.0), boundary(-4.0));
+        entities[0].params[4] = Param::Int(0);
+        for e in &mut entities {
+            e.status.subordinate = 1;
+        }
+        entities.push(Entity::new(
+            144,
+            0,
+            vec![
+                Param::Ptr(0),
+                Param::Int(1),
+                Param::Int(1),
+                Param::Ptr(outer),
+                Param::Ptr(inner),
+            ],
+        ));
+        let mut f = super::super::file::IgesFile {
+            entities,
+            ..Default::default()
+        };
+        f.global.unit_flag = 10;
+        let options = IgesProducerOptions::default();
+        let mut ev = EventManager::default();
+        let back = read(f.write().as_bytes(), "t", &options, &mut ev);
+        assert!(ev.events().is_empty(), "{:?}", ev.events());
+        let back = back.unwrap();
+        assert!((area(breps(&back)[0].1) - (400.0 - 64.0)).abs() < 1e-6);
+        f.entities.last_mut().unwrap().params[2] = Param::Real(1.5);
+        let mut ev = EventManager::default();
+        assert!(read(f.write().as_bytes(), "t", &options, &mut ev).is_err());
+        assert!(ev.events().iter().any(|e| e.severity == Severity::Error
+            && e.message.contains("type 144")
+            && e.message.contains("no count")));
     }
 
     /// Text where a number belongs, in a surface's coordinates and in a matrix.
