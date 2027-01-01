@@ -1030,6 +1030,7 @@ mod tests {
 
     #[test]
     fn a_picture_is_traced_restarted_with_the_view_and_stopped() {
+        let _turn = tracing();
         let ctx = egui::Context::default();
         let mut shell = window();
         frame(&ctx, &mut shell);
