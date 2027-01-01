@@ -261,24 +261,35 @@ impl<'a> Geo<'a> {
         resolve(e.p(k), self.f.entities.len())
     }
 
+    /// Parameter `k` as a real, zero when it is left out. An entity with anything else
+    /// there never comes here: [`Self::e`] refuses it.
     fn real(e: &Entity, k: usize) -> f64 {
+        debug_assert!(matches!(
+            e.p(k),
+            None | Some(Param::Null | Param::Int(_) | Param::Real(_))
+        ));
         e.real(k).unwrap_or(0.0)
     }
 
-    fn int(e: &Entity, k: usize) -> i64 {
-        e.int(k).unwrap_or(0)
+    /// Parameter `k` as a flag or code, zero when it is left out.
+    fn int(e: &Entity, k: usize) -> Result<i64> {
+        match e.p(k) {
+            None | Some(Param::Null) => Ok(0),
+            Some(p) => p.int().ok_or_else(|| {
+                bad(format!(
+                    "entity {} has no whole number at {}",
+                    e.kind,
+                    k + 1
+                ))
+            }),
+        }
     }
 
     /// Parameter `k` as a count of things the entity lists: 0 when it states none. A
     /// count the entity has no data for is refused before anything is made of its size.
     fn count(e: &Entity, k: usize) -> Result<usize> {
-        if e.real(k).is_some() && e.int(k).is_none() {
-            return Err(bad(format!(
-                "entity {} states a count that is not whole",
-                e.kind
-            )));
-        }
-        let n = usize::try_from(Self::int(e, k)).unwrap_or(0);
+        let n = usize::try_from(Self::int(e, k)?)
+            .map_err(|_| bad(format!("entity {} states a negative count", e.kind)))?;
         if n > e.params.len() {
             return Err(bad(format!(
                 "entity {} states {n} members and holds {} parameters",
@@ -559,7 +570,7 @@ impl<'a> Geo<'a> {
     /// # Errors
     /// A form this reader does not take.
     pub fn copious_points(&self, e: &Entity, s: f64) -> Result<Vec<Point3>> {
-        let ip = Self::int(e, 0);
+        let ip = Self::int(e, 0)?;
         let n = Self::count(e, 1)?;
         Self::holds(
             e,
@@ -621,7 +632,7 @@ impl<'a> Geo<'a> {
     }
 
     fn spline_curve(&self, e: &Entity, s: f64) -> Result<Curve3D> {
-        let ndim = Self::int(e, 2);
+        let ndim = Self::int(e, 2)?;
         let n = Self::count(e, 3)?;
         if n == 0 {
             return Err(bad("parametric spline without segments"));
@@ -676,7 +687,7 @@ impl<'a> Geo<'a> {
                 )
             })
             .collect();
-        let rational = Self::int(e, 4) == 0 && weights.windows(2).any(|w| w[0] != w[1]);
+        let rational = Self::int(e, 4)? == 0 && weights.windows(2).any(|w| w[0] != w[1]);
         let w = if rational { weights } else { vec![1.0; n] };
         let c = construct::curve(&pts, &w, m, &knots)?;
         let (v0, v1) = (e.real(pb + 3 * n), e.real(pb + 3 * n + 1));
@@ -700,7 +711,7 @@ impl<'a> Geo<'a> {
             .ptr(e, 0)
             .ok_or_else(|| bad("offset curve without base"))?;
         let base = join_curves(&self.curves_scaled(base_i, s, depth + 1)?)?;
-        let flag = Self::int(e, 1);
+        let flag = Self::int(e, 1)?;
         let (d1, td1, d2, td2) = (
             Self::real(e, 5) * s,
             Self::real(e, 6),
@@ -763,7 +774,7 @@ impl<'a> Geo<'a> {
             118 => {
                 let a = self.curve_nurbs(self.ptr(e, 0))?;
                 let mut b = self.curve_nurbs(self.ptr(e, 1))?;
-                if Self::int(e, 2) == 1 {
+                if Self::int(e, 2)? == 1 {
                     b.reverse();
                 }
                 ISurf {
@@ -978,7 +989,7 @@ impl<'a> Geo<'a> {
             }
         }
         at += 3 * n1 * n2;
-        let rational = Self::int(e, 6) == 0 && w.windows(2).any(|p| p[0] != p[1]);
+        let rational = Self::int(e, 6)? == 0 && w.windows(2).any(|p| p[0] != p[1]);
         if !rational {
             w = vec![1.0; n1 * n2];
         }
@@ -1272,12 +1283,6 @@ pub fn join_curves(parts: &[Curve3D]) -> Result<Curve3D> {
 #[must_use]
 pub fn uv(p: Point3) -> (f64, f64) {
     (p.x, p.y)
-}
-
-/// A parameter list value.
-#[must_use]
-pub fn param_int(p: Option<&Param>) -> i64 {
-    p.and_then(Param::int).unwrap_or(0)
 }
 
 #[cfg(test)]
