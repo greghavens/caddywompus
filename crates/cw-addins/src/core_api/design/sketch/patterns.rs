@@ -152,7 +152,7 @@ fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
         .map(|v| {
             use cw_design::PatternInput;
             if r.class == REFLECT {
-                return Ok(PatternInput::Construction(planes::key(v)?));
+                return Ok(Some(PatternInput::Construction(planes::key(v)?)));
             }
             let selected = input(v)?;
             access(None, |d| {
@@ -167,7 +167,7 @@ fn add(o: &ObjRef, a: &[ApiValue]) -> BindingResult<ApiValue> {
                         ));
                     }
                 };
-                Ok(link)
+                Ok(Some(link))
             })
         })
         .collect::<BindingResult<Vec<_>>>()?;
