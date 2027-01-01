@@ -10,7 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
-use cw_design::export::place::{Allowed, PlaceError, place};
+use cw_design::export::place::{Allowed, Consent, PlaceError, place};
 use cw_design::export::{
     ExportBody, ExportGeometry, ExportRequest, ExportTranslator, ExportWritten, MeshRefinement,
     PRESET_ASPECT_RATIO, SketchDisplay, edge_length_for, surface_deviation_for,
@@ -991,8 +991,10 @@ impl Write {
 struct Replace {
     /// The files that are in the way.
     files: Vec<PathBuf>,
+    /// The files under those names when the question was put.
+    asked: Consent,
     /// The files the user already agreed to replace.
-    allowed: Vec<PathBuf>,
+    allowed: Consent,
     write: Write,
 }
 
@@ -1031,13 +1033,12 @@ fn names(files: &[PathBuf]) -> String {
     format!("{} {verb}", names.join(", "))
 }
 
-/// `path` with the extension `ext`, and whether it had it already.
-fn with_extension(mut path: PathBuf, ext: &str) -> (PathBuf, bool) {
-    let had = extension(&path) == ext;
-    if !had {
+/// `path` with the extension `ext`.
+fn with_extension(mut path: PathBuf, ext: &str) -> PathBuf {
+    if extension(&path) != ext {
         path.as_mut_os_string().push(format!(".{ext}"));
     }
-    (path, had)
+    path
 }
 
 /// Runs a dialog window at the canvas corner; returns whether OK or Cancel was chosen.
@@ -1274,17 +1275,17 @@ impl Shell {
 
     /// Runs a write, asking first when it would replace files. `allowed` are the files the
     /// user already agreed to replace.
-    fn write(&mut self, write: Write, allowed: Vec<PathBuf>) {
+    fn write(&mut self, write: Write, allowed: Consent) {
         let Some(doc) = self.app.documents.get(write.document()) else {
             return;
         };
-        let mut files = write.files(doc.design());
-        files.retain(|f| !allowed.contains(f) && f.exists());
+        let mut files = allowed.refused(write.files(doc.design()));
         if files.is_empty() {
             files = self.perform(&write, &allowed);
         }
         if !files.is_empty() {
             self.exchange.replace = Some(Replace {
+                asked: Consent::of(&files),
                 files,
                 allowed,
                 write,
@@ -1298,10 +1299,10 @@ impl Shell {
         let Some(doc) = self.app.documents.get(write.document()) else {
             return;
         };
-        let mut files = write.files(doc.design());
-        files.retain(|f| f != path && f.exists());
+        let named = Consent::of([path]);
+        let mut files = named.refused(write.files(doc.design()));
         if files.is_empty() {
-            files = self.perform(&write, &[path.to_path_buf()]);
+            files = self.perform(&write, &named);
         }
         if !files.is_empty() {
             self.status = format!("Nothing was exported: {} already there", names(&files));
@@ -1312,20 +1313,20 @@ impl Shell {
     /// that has appeared since was not on the list and is asked about in turn.
     fn replace(&mut self, ask: Replace) {
         let mut allowed = ask.allowed;
-        allowed.extend(ask.files);
+        allowed.extend(ask.asked);
         self.write(ask.write, allowed);
     }
 
     /// Writes the files beside their targets and puts them in place when they are whole.
     /// Returns the files that are in the way and not in `allowed`, one that appeared while
     /// the export was at work among them; then nothing is replaced.
-    fn perform(&mut self, write: &Write, allowed: &[PathBuf]) -> Vec<PathBuf> {
+    fn perform(&mut self, write: &Write, allowed: &Consent) -> Vec<PathBuf> {
         let (label, path) = match write {
             Write::Export(_, path) => ("Export", path),
             Write::Mesh(_, path) => ("Save As Mesh", path),
             Write::Dxf(_, path) => ("Save as DXF", path),
         };
-        let r = match place(path, Allowed::Only(allowed), |p| self.make(write, p)) {
+        let r = match place(path, Allowed::Consent(allowed), |p| self.make(write, p)) {
             Ok(((), files)) => Ok(files),
             Err(PlaceError::InTheWay(files)) => return files,
             Err(PlaceError::Write(e)) => Err(e),
@@ -1609,21 +1610,21 @@ impl Shell {
             let Some(typed) = self.scripted_path(argument) else {
                 return;
             };
-            let (path, _) = with_extension(typed.clone(), "dxf");
+            let path = with_extension(typed.clone(), "dxf");
             self.write_named(Write::Dxf(form, path), &typed);
         }
     }
 
     /// Asks where a file of the given type goes, starting from the last folder used. The
-    /// answer says whether the file is the very one the picker returned, which it asked
-    /// about when it exists, and not one with the extension added since.
+    /// answer holds leave for the file that exists under the very name the picker returned,
+    /// which it asked about, and none for a file under the name with the extension added.
     fn pick_target(
         &mut self,
         title: &str,
         filter: &str,
         ext: &str,
         name: &str,
-    ) -> Option<(PathBuf, bool)> {
+    ) -> Option<(PathBuf, Consent)> {
         let mut dialog = rfd::FileDialog::new()
             .set_title(title)
             .add_filter(filter, &[ext])
@@ -1631,9 +1632,11 @@ impl Shell {
         if let Some(folder) = &self.exchange.folder {
             dialog = dialog.set_directory(folder);
         }
-        let (path, picked) = with_extension(dialog.save_file()?, ext);
+        let picked = dialog.save_file()?;
+        let consent = Consent::of([&picked]);
+        let path = with_extension(picked, ext);
         self.exchange.folder = path.parent().map(Path::to_path_buf);
-        Some((path, picked))
+        Some((path, consent))
     }
 
     /// Draws whichever of the dialogs is open.
@@ -1720,7 +1723,7 @@ impl Shell {
                 let path = form.folder.join(form.kind.named(&form.name));
                 self.exchange.folder = Some(form.folder.clone());
                 self.exchange.export_type = Some(form.kind);
-                self.write(Write::Export(form, path), Vec::new());
+                self.write(Write::Export(form, path), Consent::default());
             }
         }
     }
@@ -1849,10 +1852,9 @@ impl Shell {
                     .iter()
                     .find(|(t, _)| *t == format)
                     .map_or("", |(_, t)| *t);
-                if let Some((path, picked)) =
+                if let Some((path, allowed)) =
                     self.pick_target("Save As Mesh", filter, format.extension(), &form.name)
                 {
-                    let allowed = picked.then(|| path.clone()).into_iter().collect();
                     self.write(Write::Mesh(form, path), allowed);
                 }
             }
@@ -1884,10 +1886,9 @@ impl Shell {
             None => self.exchange.dxf = Some(form),
             Some(false) => {}
             Some(true) => {
-                if let Some((path, picked)) =
+                if let Some((path, allowed)) =
                     self.pick_target("Save as DXF", "DXF Files", "dxf", &form.name)
                 {
-                    let allowed = picked.then(|| path.clone()).into_iter().collect();
                     self.write(Write::Dxf(form, path), allowed);
                 }
             }
@@ -2507,7 +2508,7 @@ mod tests {
             kind: ExportType::Obj,
             folder: dir.path().to_path_buf(),
         };
-        shell.write(Write::Export(form, obj.clone()), Vec::new());
+        shell.write(Write::Export(form, obj.clone()), Consent::default());
         let asked = shell.exchange.replace.take().unwrap();
         assert_eq!(asked.files, [at("part.mtl")]);
         assert!(kept("part.mtl") && !obj.exists());
@@ -2533,18 +2534,18 @@ mod tests {
         // The picker's consent for the name typed says nothing of the others.
         shell.write(
             Write::Mesh(form.clone(), target.clone()),
-            vec![target.clone()],
+            Consent::of([&target]),
         );
         let asked = shell.exchange.replace.take().unwrap();
         assert_eq!(asked.files, files[3..4]);
         assert!(!files[0].exists() && std::fs::read(&files[3]).unwrap() == b"precious");
         std::fs::remove_file(&files[3]).unwrap();
-        shell.write(Write::Mesh(form, target.clone()), vec![target]);
+        shell.write(Write::Mesh(form, target.clone()), Consent::of([&target]));
         assert!(shell.exchange.replace.is_none() && files.iter().all(|f| f.is_file()));
         // An extension added after the picker names a file it did not ask about.
-        assert_eq!(with_extension(at("a.dxf"), "dxf"), (at("a.dxf"), true));
-        assert_eq!(with_extension(at("a"), "dxf"), (at("a.dxf"), false));
-        assert_eq!(with_extension(at("a.b"), "stl"), (at("a.b.stl"), false));
+        assert_eq!(with_extension(at("a.dxf"), "dxf"), at("a.dxf"));
+        assert_eq!(with_extension(at("a"), "dxf"), at("a.dxf"));
+        assert_eq!(with_extension(at("a.b"), "stl"), at("a.b.stl"));
 
         // The question is drawn, and goes away with its document.
         precious("part.mtl");
@@ -2554,7 +2555,7 @@ mod tests {
             kind: ExportType::Obj,
             folder: dir.path().to_path_buf(),
         };
-        shell.write(Write::Export(form, obj), Vec::new());
+        shell.write(Write::Export(form, obj), Consent::default());
         let ctx = egui::Context::default();
         let frame = |shell: &mut Shell| {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| shell.draw(ui));
