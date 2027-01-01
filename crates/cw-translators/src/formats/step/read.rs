@@ -1667,10 +1667,22 @@ fn rep_items(ex: &Exchange, rep: u64) -> Vec<u64> {
         .unwrap_or_default()
 }
 
+/// The types of a product definition; the second one adds its documents.
+const PRODUCT_DEFINITIONS: [&str; 2] = [
+    "PRODUCT_DEFINITION",
+    "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
+];
+
+/// The product definition `id` is, whichever of its types it has.
+fn product_definition(ex: &Exchange, id: u64) -> Option<&Record> {
+    PRODUCT_DEFINITIONS.iter().find_map(|n| ex.record(id, n))
+}
+
 /// The records that tie an assembly together: the products, their shapes, where one is
 /// used in another and how it is placed there.
-const STRUCTURE: [&str; 13] = [
+const STRUCTURE: [&str; 14] = [
     "PRODUCT_DEFINITION",
+    "PRODUCT_DEFINITION_WITH_ASSOCIATED_DOCUMENTS",
     "PRODUCT_DEFINITION_FORMATION",
     "PRODUCT_DEFINITION_FORMATION_WITH_SPECIFIED_SOURCE",
     "PRODUCT_DEFINITION_SHAPE",
@@ -1725,7 +1737,7 @@ fn shape_product(ex: &Exchange, pds: u64) -> Option<u64> {
         .params
         .get(2)?
         .as_ref()?;
-    ex.is(t, "PRODUCT_DEFINITION").then_some(t)
+    product_definition(ex, t).is_some().then_some(t)
 }
 
 /// The factor taking a value in the unit `unit` to centimetres raised to `dim`; `None`
@@ -2015,7 +2027,7 @@ fn target_kind(ex: &Exchange, id: u64) -> TargetKind {
         return TargetKind::Other;
     };
     let has = |names: &[&str]| recs.iter().any(|r| names.contains(&r.name.as_str()));
-    if has(&["PRODUCT_DEFINITION"]) {
+    if has(&PRODUCT_DEFINITIONS) {
         TargetKind::Product
     } else if has(&["MANIFOLD_SOLID_BREP", "BREP_WITH_VOIDS", "FACETED_BREP"]) {
         TargetKind::Solid
@@ -2072,7 +2084,7 @@ fn attach_validation(u: &mut Universe, rd: &Reader<'_>, links: &Links<'_>) {
             continue;
         };
         // An assembly usage is no target: its properties are left out.
-        let target = if ex.is(t, "PRODUCT_DEFINITION") {
+        let target = if product_definition(ex, t).is_some() {
             Some(t)
         } else if ex.is(t, "PRODUCT_DEFINITION_SHAPE") {
             shape_product(ex, t)
@@ -2494,8 +2506,7 @@ fn physical_records(
         if !products.contains_key(&relating) || !products.contains_key(&related) {
             continue;
         }
-        let name = ex
-            .record(related, "PRODUCT_DEFINITION")
+        let name = product_definition(ex, related)
             .and_then(|p| p.params.get(2).and_then(Param::as_ref))
             .and_then(|f| ex.get(f).and_then(|recs| recs.first()))
             .and_then(|f| f.params.get(2).and_then(Param::as_ref))
@@ -2631,7 +2642,7 @@ fn attach_user_attributes(u: &mut Universe, ex: &Exchange, links: &Links<'_>, pr
             .params
             .get(2)?
             .as_ref()?;
-        if ex.is(t, "PRODUCT_DEFINITION") {
+        if product_definition(ex, t).is_some() {
             links.built.get(&t).copied()
         } else if ex.is(t, "PRODUCT_DEFINITION_SHAPE") {
             links.built.get(&shape_product(ex, t)?).copied()
@@ -2800,10 +2811,13 @@ pub fn read_with_options(
     // Product definitions and their names.
     let mut products: HashMap<u64, ProductInfo> = HashMap::new();
     let mut pd_order = Vec::new();
-    for pd in ex.all("PRODUCT_DEFINITION") {
-        let r = ex
-            .record(pd, "PRODUCT_DEFINITION")
-            .unwrap_or_else(|| unreachable!());
+    for pd in ex
+        .order
+        .iter()
+        .copied()
+        .filter(|&id| product_definition(&ex, id).is_some())
+    {
+        let r = product_definition(&ex, pd).unwrap_or_else(|| unreachable!());
         let pname = r
             .params
             .get(2)
