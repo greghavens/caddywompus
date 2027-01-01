@@ -1579,6 +1579,8 @@ pub(crate) struct LiveFeature<'a> {
     pub index: u64,
     pub geometry: &'a FeatureGeometry,
     pub parameters: Vec<(String, f64)>,
+    /// The bodies it was given, by what made them.
+    pub given: Option<&'a [Option<(u64, u32)>]>,
 }
 
 /// A sketch segment frozen in a derived model. Open lines carry an
@@ -1689,6 +1691,7 @@ impl DerivedSolids {
                     index: *index,
                     geometry,
                     parameters: parameters.clone(),
+                    given: None,
                 })
                 .collect();
             let imported = imported_bodies(features.iter().map(|f| (f.index, f.geometry)));
@@ -1699,7 +1702,7 @@ impl DerivedSolids {
                 &|i| layer.sketches.get(&i).cloned(),
                 &|index, _| layer.paths.get(&index).cloned(),
                 &|index, _, _| layer.drills.get(&index).cloned(),
-                &mut BodyChanges::new(),
+                &mut Course::default(),
             );
             if let Some(indices) = &layer.selected {
                 bodies = bodies
@@ -1910,6 +1913,69 @@ pub(crate) enum BodyChange {
 
 pub(crate) type BodyChanges = std::collections::BTreeMap<u64, Vec<BodyChange>>;
 
+/// A feature with the places among `ids` of the bodies it was given, and those places.
+/// `None` when it names other bodies than were recorded.
+fn placed(
+    geometry: &FeatureGeometry,
+    given: &[Option<(u64, u32)>],
+    ids: &[(u64, u32)],
+) -> Option<(FeatureGeometry, Vec<usize>)> {
+    let mut out = geometry.clone();
+    let slots = out.body_slots_mut();
+    if slots.is_empty() || slots.len() != given.len() {
+        return None;
+    }
+    let mut places = Vec::with_capacity(given.len());
+    for (slot, body) in slots.into_iter().zip(given) {
+        if let Some(body) = body {
+            // One that is not there has no place.
+            *slot = ids.iter().position(|id| id == body).unwrap_or(usize::MAX);
+        }
+        places.push(*slot);
+    }
+    Some((out, places))
+}
+
+/// Carries on what made each body, `ids`, through the changes of a feature. False when they
+/// do not fit the bodies.
+pub(crate) fn follow_changes(
+    ids: &mut Vec<(u64, u32)>,
+    feature: u64,
+    changes: &[BodyChange],
+) -> bool {
+    let (mut fits, mut ordinal) = (true, 0);
+    for edit in changes {
+        match *edit {
+            BodyChange::Insert(slot) | BodyChange::Instance(slot, _) if slot <= ids.len() => {
+                let output = if let BodyChange::Instance(_, i) = *edit {
+                    i
+                } else {
+                    ordinal
+                };
+                ids.insert(slot, (feature, output));
+                ordinal += 1;
+            }
+            BodyChange::Remove(slot) if slot < ids.len() => {
+                ids.remove(slot);
+            }
+            BodyChange::Modify(_) | BodyChange::BossPoint(..) => {}
+            _ => fits = false,
+        }
+    }
+    fits
+}
+
+/// What is followed while the bodies of a component are built.
+#[derive(Debug, Default)]
+pub(crate) struct Course {
+    /// What each feature did to the bodies.
+    pub changes: BodyChanges,
+    /// What made each body there is: before the first feature, then before the last one.
+    pub ids: Vec<(u64, u32)>,
+    /// The places of the bodies of each feature that has them recorded.
+    pub places: std::collections::BTreeMap<u64, Vec<usize>>,
+}
+
 /// Builds the solid bodies of the live timeline. A feature whose geometry does not build
 /// (a profile that no longer exists, a solid operation the kernel refuses) is skipped.
 pub(crate) fn build_bodies<'a>(
@@ -1919,19 +1985,37 @@ pub(crate) fn build_bodies<'a>(
     sketch: &dyn Fn(u64) -> Option<(SketchPlane, Vec<SketchProfile>)>,
     path_inputs: &PathLookup<'_>,
     drill_inputs: &DrillLookup<'_>,
-    history: &mut BodyChanges,
+    course: &mut Course,
 ) -> Vec<BRepBody> {
     // A rip can leave several live panels with the same timeline id.
     let mut sheets = Vec::<(u64, usize, crate::sheet_metal::Folded)>::new();
     let mut tools: Vec<(u64, Tool)> = Vec::new();
-    for f in features {
+    let Course {
+        changes: history,
+        ids,
+        places,
+    } = course;
+    let mut known = ids.len() == bodies.len();
+    for (n, f) in features.iter().enumerate() {
+        if let Some(prior) = n.checked_sub(1).map(|p| features[p].index)
+            && let Some(changes) = history.get(&prior)
+        {
+            known &= follow_changes(ids, prior, changes);
+        }
+        // The feature with its bodies where they are now.
+        let moved = f.given.filter(|_| known && ids.len() == bodies.len());
+        let moved = moved.and_then(|given| placed(f.geometry, given, ids));
+        if let Some((_, now)) = &moved {
+            places.insert(f.index, now.clone());
+        }
+        let geometry = moved.as_ref().map_or(f.geometry, |m| &m.0);
         let changes = history.entry(f.index).or_default();
-        match f.geometry {
+        match geometry {
             FeatureGeometry::BaseFlange { .. }
             | FeatureGeometry::ContourFlange { .. }
             | FeatureGeometry::LoftedFlange { .. } => {
                 let Ok(sheet) = crate::sheet_metal::Folded::start(
-                    f.geometry,
+                    geometry,
                     f.sheet_rules,
                     sketch,
                     &f.parameters,
@@ -2084,7 +2168,7 @@ pub(crate) fn build_bodies<'a>(
                 reverse,
                 ..
             } => {
-                let candidates = match f.geometry {
+                let candidates = match geometry {
                     FeatureGeometry::SelectedBoss { bodies, .. } => Some(bodies.as_slice()),
                     _ => None,
                 };
@@ -2492,7 +2576,7 @@ pub(crate) fn build_bodies<'a>(
             }
             FeatureGeometry::ScaleBodies { bodies: which, .. }
             | FeatureGeometry::ScaleAtPoint { bodies: which, .. } => {
-                let origin = match f.geometry {
+                let origin = match geometry {
                     FeatureGeometry::ScaleBodies { origin, .. } => *origin,
                     FeatureGeometry::ScaleAtPoint { sketch, point, .. } => {
                         let Some(p) = drill_inputs(f.index, *sketch, &[*point])
