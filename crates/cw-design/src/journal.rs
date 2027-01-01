@@ -364,12 +364,13 @@ pub enum Op {
     },
     /// Delete entries (and their features and owned parameters).
     DeleteEntries(Vec<u64>),
-    /// Tell a feature the places its bodies have after entries before it were deleted.
-    SetBodySlots {
+    /// Record the bodies a feature was given by what made each: the entry and the ordinal
+    /// there, in the order the feature names them; `None` for a place without a body.
+    BodiesGiven {
         /// The feature entry.
         entry: u64,
-        /// The component-local place of each body it was given.
-        places: Vec<usize>,
+        /// Its bodies.
+        bodies: Vec<Option<(u64, u32)>>,
     },
     /// Tell a feature the numbers its edges and faces have in their bodies after entries
     /// before it were deleted.
