@@ -20,6 +20,7 @@ pub mod error;
 mod fillet;
 pub mod helpers;
 mod intersections;
+mod least_move;
 pub mod lists;
 pub mod offsets;
 pub mod patterns;
