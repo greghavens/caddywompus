@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::construction::record::ConstructionOp;
 use crate::design::Design;
 use crate::error::{DesignError, DesignResult, api};
+use crate::geometry::{BodyPattern, FeatureGeometry};
 use crate::journal::{BulbTarget, Op};
 use crate::sketch_geometry::SketchOp;
 use crate::state::{EntryData, State};
@@ -46,6 +47,121 @@ pub(crate) struct FeatureEdit {
     redirect: bool,
     /// The parameters the edit leaves as they are: role and expression.
     kept: Vec<(String, String)>,
+    /// Whether the edit leaves the geometry the feature was given as it is.
+    same_places: bool,
+}
+
+impl FeatureGeometry {
+    /// Takes the points, planes and directions of `old`, the same feature before an edit
+    /// that did not select others.
+    pub(crate) fn keep_places(&mut self, old: &Self) {
+        match (self, old) {
+            (
+                Self::Hole {
+                    point,
+                    direction,
+                    face,
+                },
+                Self::Hole {
+                    point: p,
+                    direction: d,
+                    face: f,
+                },
+            ) => (*point, *direction, *face) = (*p, *d, *f),
+            (Self::Primitive { plane, .. }, Self::Primitive { plane: p, .. }) => *plane = *p,
+            (
+                Self::SplitBody { origin, normal, .. },
+                Self::SplitBody {
+                    origin: o,
+                    normal: n,
+                    ..
+                },
+            )
+            | (
+                Self::Mirror { origin, normal, .. },
+                Self::Mirror {
+                    origin: o,
+                    normal: n,
+                    ..
+                },
+            )
+            | (
+                Self::PlaneSplit { origin, normal, .. },
+                Self::PlaneSplit {
+                    origin: o,
+                    normal: n,
+                    ..
+                },
+            )
+            | (
+                Self::Revolve {
+                    origin,
+                    axis: normal,
+                    ..
+                },
+                Self::Revolve {
+                    origin: o, axis: n, ..
+                },
+            )
+            | (
+                Self::CircularPattern {
+                    origin,
+                    axis: normal,
+                    ..
+                },
+                Self::CircularPattern {
+                    origin: o, axis: n, ..
+                },
+            )
+            | (
+                Self::AxisMove {
+                    origin,
+                    axis: normal,
+                    ..
+                },
+                Self::AxisMove {
+                    origin: o, axis: n, ..
+                },
+            ) => (*origin, *normal) = (*o, *n),
+            (Self::ScaleBodies { origin, .. }, Self::ScaleBodies { origin: o, .. }) => {
+                *origin = *o;
+            }
+            (
+                Self::RectangularPattern { directions, .. },
+                Self::RectangularPattern { directions: d, .. },
+            ) => *directions = *d,
+            (Self::BodyPattern { layout, .. }, Self::BodyPattern { layout: old, .. }) => {
+                match (layout, old) {
+                    (
+                        BodyPattern::Circular { origin, axis, .. },
+                        BodyPattern::Circular {
+                            origin: o, axis: a, ..
+                        },
+                    ) => (*origin, *axis) = (*o, *a),
+                    (
+                        BodyPattern::Rectangular { directions, .. },
+                        BodyPattern::Rectangular { directions: d, .. },
+                    ) => *directions = *d,
+                    (
+                        BodyPattern::Reflection { origin, normal, .. },
+                        BodyPattern::Reflection {
+                            origin: o,
+                            normal: n,
+                            ..
+                        },
+                    ) => (*origin, *normal) = (*o, *n),
+                    _ => {}
+                }
+            }
+            // The fields show a transform to rounding: one that is still the same stays.
+            (Self::MoveBodies { matrix, .. }, Self::MoveBodies { matrix: m, .. })
+                if matrix.iter().zip(m).all(|(a, b)| (a - b).abs() < 1e-9) =>
+            {
+                *matrix = *m;
+            }
+            _ => {}
+        }
+    }
 }
 
 impl State {
@@ -243,6 +359,7 @@ impl Design {
                 shown,
                 redirect: false,
                 kept: Vec::new(),
+                same_places: false,
             });
             Ok(())
         })
@@ -331,6 +448,15 @@ impl Design {
         Ok(())
     }
 
+    /// Says whether the selections of the feature being edited are the ones it had. Then the
+    /// points, planes and directions it was given stay as they were stored; what was read
+    /// from the selections for the dialog is where the model has them now.
+    pub fn keep_feature_places(&mut self, same: bool) {
+        if let Some(edit) = self.feature_edit.as_mut() {
+            edit.same_places = same;
+        }
+    }
+
     /// Ends the feature edit and leaves the design as it was before it. False when no
     /// feature is being edited.
     ///
@@ -358,14 +484,21 @@ impl Design {
             return Ok(ops);
         }
         let entry = edit.entry;
+        let same_places = edit.same_places;
         edit.redirect = false;
         let mut kept = std::mem::take(&mut edit.kept);
         let known = |i: u64| self.state.entry(i).is_some();
         let own = |i: u64| if known(i) { i } else { entry };
-        let geometry = ops.iter().find_map(|o| match o {
+        let mut geometry = ops.iter().find_map(|o| match o {
             Op::AttachGeometry(g) => Some(g.clone()),
             _ => None,
         });
+        if same_places
+            && let Some(new) = &mut geometry
+            && let Some(old) = self.state.feature_geometry.get(&entry)
+        {
+            new.keep_places(old);
+        }
         let mut out = Vec::with_capacity(ops.len() + 1);
         for op in ops {
             out.push(match op {
