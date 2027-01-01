@@ -206,7 +206,7 @@ impl Selection {
                         ),
                     };
                     let guides = match plane {
-                        Some(PlaceOn::Plane(k)) => vec![PatternInput::Construction(k)],
+                        Some(PlaceOn::Plane(k)) => vec![Some(PatternInput::Construction(k))],
                         _ => Vec::new(),
                     };
                     design.pattern_bodies_with_guides(
@@ -244,7 +244,7 @@ impl Selection {
                         layout,
                         &[quantity.trim(), angle],
                         &self.left_out(count),
-                        line.guide.as_slice(),
+                        std::slice::from_ref(&line.guide),
                     )
                 } else {
                     design.add_circular_pattern(selected, origin, axis, quantity.trim(), angle)
@@ -257,13 +257,9 @@ impl Selection {
                 let [u, v] = quantity.each_ref().map(|s| s.trim());
                 let [dx, dy] = distance.each_ref().map(|s| with_unit(s));
                 if solid {
-                    // Guides map to leading dimensions. A straight solid edge supplies
-                    // a fixed direction, so later picks keep their explicit vectors.
-                    let guides: Vec<_> = self
-                        .directions
-                        .iter()
-                        .map_while(|d| d.guide.clone())
-                        .collect();
+                    // A straight solid edge supplies a fixed direction; the other one keeps
+                    // the link it has.
+                    let guides: Vec<_> = self.directions.iter().map(|d| d.guide.clone()).collect();
                     let (spacing, symmetric) = match &self.held {
                         Some((
                             BodyPattern::Rectangular {
