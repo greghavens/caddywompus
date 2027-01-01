@@ -77,6 +77,9 @@ pub struct Design {
     groups: Vec<(usize, Vec<Transaction>)>,
     /// The undo label of the outermost open group.
     group_label: String,
+    /// How many changes of several steps are under way, whose configuration rules run once
+    /// at their end.
+    rules_held: usize,
     computer: Box<dyn FeatureComputer>,
     catalog: Box<dyn MessageCatalog>,
     events: EventBus,
@@ -169,6 +172,7 @@ impl Design {
             redo: Vec::new(),
             groups: Vec::new(),
             group_label: String::new(),
+            rules_held: 0,
             computer: Box::new(DefaultComputer),
             catalog: Box::new(DefaultCatalog),
             events: EventBus::default(),
@@ -274,7 +278,11 @@ impl Design {
         }
         // Configuration rules follow every change: their corrections and statuses are
         // part of the same step.
-        let follow = self.rules_follow_up();
+        let follow = if self.rules_held == 0 {
+            self.rules_follow_up()
+        } else {
+            Vec::new()
+        };
         let mut ops = ops;
         if !follow.is_empty() {
             for op in &follow {
@@ -465,6 +473,43 @@ impl Design {
         if self.groups.len() == 1 {
             self.group_label = label.to_owned();
         }
+    }
+
+    /// Makes several steps one change: one undo step, which the configuration rules follow
+    /// once when all of it is done. An error withdraws all of it.
+    ///
+    /// # Errors
+    /// The failure of `with`, or of the change the rules ask for.
+    pub fn as_one_change<T>(
+        &mut self,
+        label: &str,
+        with: impl FnOnce(&mut Self) -> DesignResult<T>,
+    ) -> DesignResult<T> {
+        let before = self.journal.len();
+        self.begin_transaction(label);
+        let result = self.without_rules(with).and_then(|out| {
+            if self.rules_held == 0
+                && self.journal.len() > before
+                && !self.rules_follow_up().is_empty()
+            {
+                self.commit_ops_as(label, true, Vec::new(), true)?;
+            }
+            Ok(out)
+        });
+        if result.is_ok() {
+            self.commit_transaction();
+        } else {
+            self.abort_transaction()?;
+        }
+        result
+    }
+
+    /// Runs `with` while no configuration rules follow its steps.
+    pub(crate) fn without_rules<T>(&mut self, with: impl FnOnce(&mut Self) -> T) -> T {
+        self.rules_held += 1;
+        let result = with(self);
+        self.rules_held -= 1;
+        result
     }
 
     /// Ends the innermost transaction group and keeps its changes. The outermost group's
