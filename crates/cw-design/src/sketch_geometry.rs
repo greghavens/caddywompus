@@ -356,7 +356,7 @@ pub enum SketchOp {
 
 impl SketchOp {
     /// The sketch whose curves the operation changes.
-    const fn changed_sketch(&self) -> Option<u64> {
+    pub(crate) const fn changed_sketch(&self) -> Option<u64> {
         match self {
             Self::Line { sketch, .. }
             | Self::Circle { sketch, .. }
