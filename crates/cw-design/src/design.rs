@@ -242,7 +242,14 @@ impl Design {
 
     /// Applies and records one transaction, then recomputes and delivers the events.
     pub(crate) fn commit(&mut self, label: &str, undoable: bool, ops: Vec<Op>) -> DesignResult<()> {
+        let mut recorded = self.record_before(&ops)?;
         let ops = self.redirected(ops)?;
+        recorded.extend(ops);
+        self.commit_recorded(label, undoable, recorded)
+    }
+
+    /// As [`Self::commit`] for operations that are complete as they are.
+    fn commit_recorded(&mut self, label: &str, undoable: bool, ops: Vec<Op>) -> DesignResult<()> {
         let mut events = Vec::new();
         for op in &ops {
             match self.state.apply(op) {
@@ -278,7 +285,9 @@ impl Design {
             ops.extend(follow);
         }
         ops.extend(self.record_given()?);
-        if !(ops.iter()).all(|op| self.state.leaves_bodies(op)) {
+        if !self.state.given_bodies.is_empty()
+            && !(ops.iter()).all(|op| self.state.leaves_bodies(op))
+        {
             self.state.settle_places();
         }
         self.journal.push(Transaction {
@@ -296,22 +305,46 @@ impl Design {
         Ok(())
     }
 
-    /// Records the bodies of the features just made or given others.
+    /// Records the bodies of the features that have no record, as far as all of them are
+    /// there, and returns the operations that do.
     fn record_given(&mut self) -> DesignResult<Vec<Op>> {
-        let mut ops = Vec::new();
-        for entry in self.state.ungiven.clone() {
-            if !self.state.names_bodies(entry) {
-                self.state.ungiven.remove(&entry);
-            } else if let Some(bodies) = self.state.bodies_by_place(entry) {
-                ops.push(Op::BodiesGiven { entry, bodies });
-            }
-        }
+        let ops = self.state.unrecorded_bodies();
         let built = self.state.revision;
         for op in &ops {
             self.state.apply(op)?;
         }
         self.state.keep_solids(built);
         Ok(ops)
+    }
+
+    /// Records the bodies of features from before this was kept, which have those at their
+    /// places, ahead of operations that may move them. Until then, and when undoing and
+    /// redoing in such a history, all is as it was saved.
+    fn record_before(&mut self, ops: &[Op]) -> DesignResult<Vec<Op>> {
+        let rolled = self.state.marker < self.state.entries.len();
+        if self.state.ungiven.is_empty()
+            || !rolled && ops.iter().all(|op| self.state.leaves_bodies(op))
+        {
+            return Ok(Vec::new());
+        }
+        let mut recorded = self.record_given()?;
+        let behind = |entry: &u64| {
+            self.state.pos(*entry) > Some(self.state.marker) && self.state.names_bodies(*entry)
+        };
+        if rolled && self.state.ungiven.iter().any(behind) {
+            // Those the timeline is rolled back to before, as they are with it at the end.
+            self.state.apply(&Op::SetMarker(self.state.entries.len()))?;
+            let mut sink = Vec::new();
+            let computed = compute_minimum(&mut self.state, self.computer.as_mut(), &mut sink);
+            let more = self.state.unrecorded_bodies();
+            self.rebuild()?;
+            computed?;
+            for op in recorded.iter().chain(&more) {
+                self.state.apply(op)?;
+            }
+            recorded.extend(more);
+        }
+        Ok(recorded)
     }
 
     /// Withdraws the transaction just committed (a creation whose result failed) and
@@ -324,70 +357,6 @@ impl Design {
     /// The health message catalog.
     pub(crate) fn message_catalog(&self) -> &dyn MessageCatalog {
         self.catalog.as_ref()
-    }
-
-    /// Adds the record of their bodies to the features of a history from before it was
-    /// kept: those at the places each was given, as the design was when it was.
-    pub(crate) fn record_missing_bodies(&mut self) -> DesignResult<()> {
-        // Also for a feature that is gone by now and comes back when that is undone.
-        let from = self.last_history();
-        if (self.journal[from..].iter()).any(|t| State::lacks_bodies(&t.ops)) {
-            self.add_missing_bodies()?;
-            self.rebuild()?;
-        }
-        self.state.ungiven.clear();
-        Ok(())
-    }
-
-    /// Where the history of the present timeline begins: turning a design into a direct one
-    /// keeps the bodies as they are and drops the features that made them, so nothing before
-    /// that may compute otherwise.
-    fn last_history(&self) -> usize {
-        let direct = |t: &Transaction| {
-            (t.ops.iter()).any(|op| matches!(op, Op::SetDesignType(DesignType::Direct)))
-        };
-        self.journal.iter().rposition(direct).map_or(0, |at| at + 1)
-    }
-
-    /// Goes through the history and adds the bodies of each feature that was given some
-    /// without a record, right after the operation that gave them: later ones of the same
-    /// transaction may roll the timeline or change what comes before the feature.
-    fn add_missing_bodies(&mut self) -> DesignResult<()> {
-        let mut state = State::new(self.state.uid, &self.seed);
-        state.sketches.replaying = true;
-        let mut sink = Vec::new();
-        let from = self.last_history();
-        for (at, t) in self.journal.iter_mut().enumerate() {
-            let lacks = at >= from && State::lacks_bodies(&t.ops);
-            let mut ops = Vec::with_capacity(t.ops.len());
-            for op in std::mem::take(&mut t.ops) {
-                if lacks && op.gives_nothing() {
-                    continue;
-                }
-                state.apply(&op)?;
-                ops.push(op);
-                if !lacks {
-                    continue;
-                }
-                for entry in state.ungiven.clone() {
-                    if !state.names_bodies(entry) {
-                        state.ungiven.remove(&entry);
-                        continue;
-                    }
-                    // What comes before it has to be known; what follows may not be yet.
-                    let _ = compute_minimum(&mut state, self.computer.as_mut(), &mut sink);
-                    if let Some(bodies) = state.bodies_by_place(entry) {
-                        let op = Op::BodiesGiven { entry, bodies };
-                        state.apply(&op)?;
-                        ops.push(op);
-                    }
-                }
-            }
-            t.ops = ops;
-            compute_minimum(&mut state, self.computer.as_mut(), &mut sink)?;
-            sink.clear();
-        }
-        Ok(())
     }
 
     /// Rebuilds the state from the seed and the history: each transaction is applied and
@@ -489,8 +458,6 @@ impl Design {
             };
             let t = self.journal.remove(i);
             self.rebuild()?;
-            // The history of a timeline that comes back with this may be an older one.
-            self.record_missing_bodies()?;
             let label = t.label.clone();
             self.redo.push(t);
             self.events.deliver(&[DesignEvent::Undone { label }]);
@@ -514,7 +481,7 @@ impl Design {
             };
             let label = t.label.clone();
             let redo = std::mem::take(&mut self.redo);
-            let result = self.commit(&t.label, t.undoable, t.ops);
+            let result = self.commit_recorded(&t.label, t.undoable, t.ops);
             self.redo = redo;
             result?;
             self.events.deliver(&[DesignEvent::Redone { label }]);
