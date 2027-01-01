@@ -27,6 +27,7 @@ use cw_geom::{Curve3D, Surface};
 use cw_math::eval::{CurveEvaluator, SurfaceEvaluator};
 use cw_math::{Interval, Matrix4, Point2, Point3, Vector3};
 use cw_topology::FaceId;
+use std::collections::HashMap;
 use std::f64::consts::TAU;
 
 /// Grid units per centimetre the region union works in.
@@ -1393,26 +1394,84 @@ fn onto_fold(surface: &Surface, view: Vector3, p: Point3) -> Option<Point3> {
     (q.distance_to(p) < 0.1).then_some(q)
 }
 
-/// The distance (cm) from a point to the nearest edge of the region boundary.
-fn boundary_distance(region: &Paths, p: (f64, f64)) -> f64 {
-    let (px, py) = (p.0 * SCALE, p.1 * SCALE);
-    let mut best = f64::INFINITY;
-    for ring in region {
-        for k in 0..ring.len() {
-            let a = ring[k];
-            let b = ring[(k + 1) % ring.len()];
-            let (ax, ay, bx, by) = (a.x as f64, a.y as f64, b.x as f64, b.y as f64);
-            let (dx, dy) = (bx - ax, by - ay);
-            let len2 = dx * dx + dy * dy;
-            let t = if len2 == 0.0 {
-                0.0
-            } else {
-                (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
-            };
-            best = best.min((px - ax - t * dx).hypot(py - ay - t * dy));
+/// The boundary of a region, its edges sorted into the squares of a grid for telling which
+/// points lie within [`NEAR_BOUNDARY`] of it.
+struct Rim {
+    /// Grid units: the low corner of the grid and the side of a square.
+    low: (f64, f64),
+    side: f64,
+    /// Squares along each axis.
+    squares: usize,
+    /// The edges that come within the distance of each square.
+    edges: Vec<Vec<[f64; 4]>>,
+}
+
+impl Rim {
+    fn new(region: &Paths) -> Self {
+        let all: Vec<[f64; 4]> = region
+            .iter()
+            .flat_map(|ring| {
+                (0..ring.len()).map(|k| {
+                    let (a, b) = (&ring[k], &ring[(k + 1) % ring.len()]);
+                    [a.x as f64, a.y as f64, b.x as f64, b.y as f64]
+                })
+            })
+            .collect();
+        let near = NEAR_BOUNDARY * SCALE;
+        let mut span = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
+        for e in &all {
+            span = (
+                span.0.min(e[0] - near),
+                span.1.min(e[1] - near),
+                span.2.max(e[0] + near),
+                span.3.max(e[1] + near),
+            );
         }
+        let squares = ((all.len() as f64).sqrt().ceil() as usize).clamp(1, 512);
+        let mut rim = Self {
+            low: (span.0, span.1),
+            side: (span.2 - span.0).max(span.3 - span.1).max(near) / squares as f64,
+            squares,
+            edges: vec![Vec::new(); squares * squares],
+        };
+        for e in all {
+            // A hair more than the distance, for rounding at the squares' sides.
+            let reach = 1.001 * near;
+            let (x0, y0) = rim.square(e[0].min(e[2]) - reach, e[1].min(e[3]) - reach);
+            let (x1, y1) = rim.square(e[0].max(e[2]) + reach, e[1].max(e[3]) + reach);
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    rim.edges[y * squares + x].push(e);
+                }
+            }
+        }
+        rim
     }
-    best / SCALE
+
+    /// The square a point (grid units) is in, the nearest one for a point outside the grid.
+    fn square(&self, x: f64, y: f64) -> (usize, usize) {
+        let of =
+            |v: f64, low: f64| (((v - low) / self.side).max(0.0) as usize).min(self.squares - 1);
+        (of(x, self.low.0), of(y, self.low.1))
+    }
+
+    /// Whether a point (cm) lies within [`NEAR_BOUNDARY`] of the boundary.
+    fn is_near(&self, p: (f64, f64)) -> bool {
+        let (px, py) = (p.0 * SCALE, p.1 * SCALE);
+        let (x, y) = self.square(px, py);
+        self.edges[y * self.squares + x]
+            .iter()
+            .any(|&[ax, ay, bx, by]| {
+                let (dx, dy) = (bx - ax, by - ay);
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 == 0.0 {
+                    0.0
+                } else {
+                    (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
+                };
+                (px - ax - t * dx).hypot(py - ay - t * dy) / SCALE <= NEAR_BOUNDARY
+            })
+    }
 }
 
 /// The region paths cover, taken together.
@@ -1499,7 +1558,7 @@ fn rings(pieces: &[Piece]) -> Option<Paths> {
 fn on_outline(
     frame: &ShapeFrame,
     shadow: Option<&Shadow>,
-    region: &Paths,
+    rim: &Rim,
     part: &Piece,
     track: &Track<'_>,
     others: &[&Track<'_>],
@@ -1525,7 +1584,7 @@ fn on_outline(
                     a != b && !others.iter().any(|o| o.beside(frame, q, toward))
                 }
                 // The exact faces do not tell: the sampled region does.
-                _ => boundary_distance(region, q) <= NEAR_BOUNDARY,
+                _ => rim.is_near(q),
             }
         })
         .count();
@@ -1537,32 +1596,78 @@ fn on_course(frame: &ShapeFrame, c: &(Piece, Track<'_>), q: (f64, f64)) -> bool 
     c.0.holds(q) && (!matches!(c.0, Piece::Spline(_)) || c.1.passes(frame, q))
 }
 
-/// Every crossing of two candidates, found once for both, so that each is cut at the very
-/// point the other is. One beside an end that lies on both is that end.
+/// The ends of all candidates, sorted into small squares for finding those beside a point.
+struct Ends {
+    side: f64,
+    squares: HashMap<(i64, i64), Vec<(f64, f64)>>,
+}
+
+impl Ends {
+    /// For finding ends no farther than `reach` from a point.
+    fn new(all: impl Iterator<Item = (f64, f64)>, reach: f64) -> Self {
+        let mut ends = Self {
+            side: reach,
+            squares: HashMap::new(),
+        };
+        for e in all {
+            ends.squares.entry(ends.square(e)).or_default().push(e);
+        }
+        ends
+    }
+
+    fn square(&self, p: (f64, f64)) -> (i64, i64) {
+        let of = |v: f64| (v / self.side).floor() as i64;
+        (of(p.0), of(p.1))
+    }
+
+    /// The ends in the square a point is in and those round it.
+    fn around(&self, p: (f64, f64)) -> impl Iterator<Item = (f64, f64)> + '_ {
+        let (x, y) = self.square(p);
+        (-1..=1)
+            .flat_map(move |i| (-1..=1).map(move |j| (x + i, y + j)))
+            .filter_map(|square| self.squares.get(&square))
+            .flatten()
+            .copied()
+    }
+}
+
+/// Where each candidate is crossed by the others. A crossing is found once for both, so that
+/// each is cut at the very point the other is; one beside an end that lies on both is that
+/// end. Two candidates not in `seen` are both hidden and are not crossed; a crossing `matters`
+/// is false of is left out for both.
 fn shared_crossings(
     frame: &ShapeFrame,
     all: &[(Piece, Track<'_>)],
-) -> Vec<(usize, usize, (f64, f64))> {
+    seen: &[bool],
+    matters: impl Fn((f64, f64)) -> bool,
+) -> Vec<Vec<(f64, f64)>> {
     let sampled = |c: &(Piece, Track<'_>)| matches!(c.0, Piece::Spline(_));
-    let ends: Vec<(f64, f64)> = all.iter().flat_map(|(p, _)| p.ends()).collect();
-    let mut out = Vec::new();
+    let slack = all.iter().map(|c| c.1.slack()).fold(ALONG, f64::max);
+    let ends = Ends::new(all.iter().flat_map(|(p, _)| p.ends()), slack);
+    let mut out = vec![Vec::new(); all.len()];
     for (i, a) in all.iter().enumerate() {
         for (j, b) in all.iter().enumerate().skip(i + 1) {
-            let (found, along) = if sampled(a) || sampled(b) {
+            if !seen[i] && !seen[j] {
+                continue;
+            }
+            let (mut found, along) = if sampled(a) || sampled(b) {
                 let mut found = a.1.crossings(&b.1, frame);
                 found.retain(|&c| a.0.holds(c) && b.0.holds(c));
                 (found, ALONG.max(a.1.slack()).max(b.1.slack()))
             } else {
                 (crossings(&a.0, &b.0), 2.0 * SAME)
             };
+            found.retain(|&c| matters(c));
             for c in found {
                 let away = |e: &(f64, f64)| (e.0 - c.0).hypot(e.1 - c.1);
                 let end = ends
-                    .iter()
+                    .around(c)
                     .filter(|e| away(e) <= along)
-                    .filter(|e| on_course(frame, a, **e) && on_course(frame, b, **e))
+                    .filter(|&e| on_course(frame, a, e) && on_course(frame, b, e))
                     .min_by(|x, y| away(x).total_cmp(&away(y)));
-                out.push((i, j, end.copied().unwrap_or(c)));
+                let at = end.unwrap_or(c);
+                out[i].push(at);
+                out[j].push(at);
             }
         }
     }
@@ -1661,17 +1766,23 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
         }
     }
     let candidates = own;
-    let shared = shared_crossings(frame, &candidates);
+    // With no face folded over, the outline runs along the sampled region's boundary: a piece
+    // that nowhere comes near it is hidden, and so are both sides of a crossing away from it.
+    let rim = Rim::new(&region);
+    let near = |q: (f64, f64)| !folded.is_empty() || rim.is_near(q);
+    let seen: Vec<bool> = candidates
+        .iter()
+        .map(|(piece, _)| {
+            let probes = piece.probes();
+            let mut points = piece.samples().iter().chain(probes.iter().map(|p| &p.0));
+            points.any(|&q| near(q))
+        })
+        .collect();
+    let shared = shared_crossings(frame, &candidates, &seen, near);
     let shadow = body.shadow(frame.normal).ok();
     let mut kept: Vec<(Piece, usize)> = Vec::new();
     for (i, (piece, track)) in candidates.iter().enumerate() {
-        if folded.is_empty()
-            && piece
-                .samples()
-                .iter()
-                .chain(piece.probes().iter().map(|p| &p.0))
-                .all(|&q| boundary_distance(&region, q) > NEAR_BOUNDARY)
-        {
+        if !seen[i] {
             continue;
         }
         // Whether a stretch is on the outline changes only where another piece crosses it
@@ -1687,7 +1798,7 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             .flat_map(|(other, _)| other.ends())
             .filter(|&e| on_course(frame, &candidates[i], e))
             .collect();
-        cuts.extend(shared.iter().filter(|c| c.0 == i || c.1 == i).map(|c| c.2));
+        cuts.extend(&shared[i]);
         cuts.extend(self_crossings(piece));
         let mut parts = if cuts.is_empty() {
             vec![piece.clone()]
@@ -1700,7 +1811,7 @@ pub fn nest_shape(body: &BRepBody, frame: &ShapeFrame) -> NestShape {
             .map(|part| {
                 // Too short to have two sides told apart: it goes with its neighbour.
                 (part.length() > 2.0 * SAME)
-                    .then(|| on_outline(frame, shadow.as_ref(), &region, part, track, &tracks))
+                    .then(|| on_outline(frame, shadow.as_ref(), &rim, part, track, &tracks))
             })
             .collect();
         for k in 1..on.len() {
@@ -1855,6 +1966,8 @@ impl NestSource {
 mod tests {
     use super::*;
     use cw_brep::{OrientedBoundingBox3D, TemporaryBRepManager};
+    use cw_geom::{Line3D, Plane};
+    use cw_topology::{EdgeId, Topology, VertexId};
 
     fn block(center: Point3, l: f64, w: f64, h: f64) -> BRepBody {
         let obb = OrientedBoundingBox3D::create(center, Vector3::X, Vector3::Y, l, w, h)
@@ -2911,6 +3024,132 @@ mod tests {
                     let length: f64 = parts.iter().map(Piece::length).sum();
                     assert!((length - TAU).abs() < 1e-4, "{length} {what}");
                 }
+            }
+        }
+    }
+
+    /// A square plate `size` cm wide and 1 cm thick with `n` blind grooves along x in its top
+    /// and `n` along y in its bottom, all ending `margin` short of its edges, a web between.
+    fn grooved_plate(n: usize, size: f64, margin: f64) -> BRepBody {
+        let mut topo = Topology::new();
+        let body = topo.add_body();
+        let lump = topo.add_lump(body).expect("a body");
+        let shell = topo.add_shell(lump, true).expect("a lump");
+        let mut corners: HashMap<[i64; 3], VertexId> = HashMap::new();
+        let mut edges: HashMap<(VertexId, VertexId), EdgeId> = HashMap::new();
+        // A flat face from its loops, each walked with the face on its left.
+        let mut face = |normal: Vector3, loops: &[[Point3; 4]]| {
+            let plane = Plane::create(loops[0][0], normal).expect("a plane");
+            let face = topo
+                .add_face(Surface::Plane(plane), shell)
+                .expect("a shell");
+            for points in loops {
+                let id = topo.add_loop(face).expect("a face");
+                let ends = points.map(|p| {
+                    let key = [p.x, p.y, p.z].map(|v| (v * 1e6).round() as i64);
+                    *corners.entry(key).or_insert_with(|| topo.add_vertex(p))
+                });
+                for k in 0..4 {
+                    let (a, b) = (ends[k], ends[(k + 1) % 4]);
+                    let back = edges.get(&(b, a)).copied();
+                    let edge = back.unwrap_or_else(|| {
+                        let line = Line3D::create(points[k], points[(k + 1) % 4]).expect("a line");
+                        topo.add_edge(Curve3D::Line(line), a, b).expect("its ends")
+                    });
+                    edges.insert((a, b), edge);
+                    topo.add_coedge(edge, id, back.is_none()).expect("an edge");
+                }
+            }
+        };
+        let ring = |x: [f64; 2], y: [f64; 2], z: f64| {
+            [(0, 0), (1, 0), (1, 1), (0, 1)].map(|(i, j)| Point3::new(x[i], y[j], z))
+        };
+        let back = |r: [Point3; 4]| [r[0], r[3], r[2], r[1]];
+        // The walls between two rings, `side` away from the space the rings go round.
+        let walls = |face: &mut dyn FnMut(Vector3, &[[Point3; 4]]),
+                     low: [Point3; 4],
+                     high: [Point3; 4],
+                     out: bool| {
+            for (k, normal) in [-Vector3::Y, Vector3::X, Vector3::Y, -Vector3::X]
+                .into_iter()
+                .enumerate()
+            {
+                let l = (k + 1) % 4;
+                if out {
+                    face(normal, &[[low[k], low[l], high[l], high[k]]]);
+                } else {
+                    face(-normal, &[[low[l], low[k], high[k], high[l]]]);
+                }
+            }
+        };
+        let whole = [0.0, size];
+        let (long, pitch) = ([margin, size - margin], (size - 2.0) / n as f64);
+        let across = |k: usize| {
+            let a = 1.0 + (k as f64 + 0.25) * pitch;
+            [a, a + 0.5 * pitch]
+        };
+        let (mut top, mut bottom) = (
+            vec![ring(whole, whole, 1.0)],
+            vec![back(ring(whole, whole, 0.0))],
+        );
+        walls(
+            &mut face,
+            ring(whole, whole, 0.0),
+            ring(whole, whole, 1.0),
+            true,
+        );
+        for k in 0..n {
+            let (low, high) = (ring(long, across(k), 0.7), ring(long, across(k), 1.0));
+            top.push(back(high));
+            face(Vector3::Z, &[low]);
+            walls(&mut face, low, high, false);
+            let (low, high) = (ring(across(k), long, 0.0), ring(across(k), long, 0.3));
+            bottom.push(low);
+            face(-Vector3::Z, &[back(high)]);
+            walls(&mut face, low, high, false);
+        }
+        face(Vector3::Z, &top);
+        face(-Vector3::Z, &bottom);
+        BRepBody::from_built_topology(topo)
+    }
+
+    #[test]
+    fn hidden_grooves_cost_nothing() {
+        // the grooves of the two faces cross in plan at every one of 90,000 places, out of
+        // sight behind the web; in the second plate they end within the outline's tolerance
+        for (n, margin) in [(300, 0.5), (60, 0.004)] {
+            let body = grooved_plate(n, 42.0, margin);
+            let start = std::time::Instant::now();
+            let shape = shape_from_above(&body);
+            let took = start.elapsed();
+            assert_eq!(line_lengths(&shape.segments), [420.0; 4], "{n} {margin}");
+            assert_eq!(shape.segments.len(), 4);
+            assert_eq!(shape.outline.len(), 4);
+            assert!(took.as_secs_f64() < 10.0, "{n} {margin}: {took:?}");
+        }
+    }
+
+    #[test]
+    fn a_boundary_is_near_on_its_every_side() {
+        // a triangle with a long slanted side, and a point in every direction from it
+        let scaled = |x: f64, y: f64| IntPoint::new((x * SCALE) as i64, (y * SCALE) as i64);
+        let mut ring: Path = (0..100).map(|k| scaled(0.1 * f64::from(k), 0.0)).collect();
+        ring.extend([scaled(10.0, 0.0), scaled(0.0, 7.0)]);
+        let rim = Rim::new(&vec![ring]);
+        let long = 10.0_f64.hypot(7.0);
+        let out = (7.0 / long, 10.0 / long);
+        for k in 0..=1000 {
+            let t = f64::from(k) / 1000.0;
+            for (by, near) in [
+                (0.0, true),
+                (0.0049, true),
+                (-0.0049, true),
+                (0.0051, false),
+                (3.0, false),
+            ] {
+                let q = (10.0 * t + out.0 * by, 7.0 * (1.0 - t) + out.1 * by);
+                assert_eq!(rim.is_near(q), near, "{t} {by}");
+                assert_eq!(rim.is_near((10.0 * t, -by.abs())), near, "{t} {by}");
             }
         }
     }
